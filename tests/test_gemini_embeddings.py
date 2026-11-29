@@ -1,6 +1,6 @@
 import json
 import sys
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -21,11 +21,11 @@ def embed_content(monkeypatch):
     client.models.embed_content.return_value = SimpleNamespace(
         embeddings=[SimpleNamespace(values=[0.5, 0.25])]
     )
-    google = ModuleType("google")
-    genai = ModuleType("google.genai")
-    genai.Client = Mock(return_value=client)
-    genai.types = SimpleNamespace(EmbedContentConfig=SimpleNamespace)
-    google.genai = genai
+    genai = SimpleNamespace(
+        Client=Mock(return_value=client),
+        types=SimpleNamespace(EmbedContentConfig=SimpleNamespace),
+    )
+    google = SimpleNamespace(genai=genai)
     monkeypatch.setitem(sys.modules, "google", google)
     monkeypatch.setitem(sys.modules, "google.genai", genai)
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
