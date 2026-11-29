@@ -31,6 +31,8 @@ from .settings import (
     resolve_litellm_base_url,
     resolve_minimax_api_key,
     resolve_minimax_base_url,
+    resolve_novita_api_key,
+    resolve_novita_base_url,
     resolve_ollama_host,
     resolve_openai_api_key,
     resolve_openai_base_url,
@@ -54,6 +56,13 @@ def _build_text_file_extractor() -> dict[str, FallbackTextReader]:
     return {
         ext: FallbackTextReader() for ext in DEFAULT_INDEX_EXTENSIONS if ext.lower() not in covered
     }
+
+
+class _CaseInsensitiveExtensions(frozenset):
+    """SimpleDirectoryReader tests `path.suffix in required_exts` with the suffix as spelled."""
+
+    def __contains__(self, suffix: object) -> bool:
+        return isinstance(suffix, str) and super().__contains__(suffix.lower())
 
 
 # Plain-text extensions read through FallbackTextReader so Latin-1 /
@@ -1747,13 +1756,7 @@ Examples:
                 print(f"❌ Error processing individual files: {e}")
 
         # Define file extensions to process
-        if custom_file_types:
-            # Parse custom file types from comma-separated string
-            code_extensions = [ext.strip() for ext in custom_file_types.split(",") if ext.strip()]
-            # Ensure extensions start with a dot
-            code_extensions = [ext if ext.startswith(".") else f".{ext}" for ext in code_extensions]
-        else:
-            code_extensions = list(DEFAULT_INDEX_EXTENSIONS)
+        code_extensions = parse_include_extensions(custom_file_types)
 
         # Process each directory
         if directories:
@@ -1772,10 +1775,12 @@ Examples:
             docs_path = Path(docs_dir).resolve()
 
             # Check if we should process PDFs
-            should_process_pdfs = custom_file_types is None or ".pdf" in custom_file_types
+            should_process_pdfs = ".pdf" in code_extensions
 
             if should_process_pdfs:
-                for file_path in docs_path.rglob("*.pdf"):
+                for file_path in docs_path.rglob("*"):
+                    if file_path.suffix.lower() != ".pdf":
+                        continue
                     # Check if file matches any exclude pattern
                     try:
                         # Ensure both paths are resolved before computing relativity
@@ -1849,7 +1854,7 @@ Examples:
                         docs_dir,
                         recursive=True,
                         encoding="utf-8",
-                        required_exts=other_file_extensions,
+                        required_exts=_CaseInsensitiveExtensions(other_file_extensions),
                         file_extractor=TEXT_FILE_EXTRACTOR,
                         exclude_hidden=not include_hidden,
                         filename_as_id=True,
@@ -3670,6 +3675,11 @@ Examples:
             resolved_api_key = resolve_minimax_api_key(args.api_key)
             if resolved_api_key:
                 llm_config["api_key"] = resolved_api_key
+        elif args.llm == "novita":
+            llm_config["base_url"] = resolve_novita_base_url(args.api_base)
+            resolved_api_key = resolve_novita_api_key(args.api_key)
+            if resolved_api_key:
+                llm_config["api_key"] = resolved_api_key
         elif args.llm in {"atlascloud", "atlas-cloud", "atlas"}:
             llm_config["type"] = "atlascloud"
             if args.model == "qwen3:8b":
@@ -3974,6 +3984,11 @@ Examples:
             resolved_api_key = resolve_minimax_api_key(args.api_key)
             if resolved_api_key:
                 llm_config["api_key"] = resolved_api_key
+        elif args.llm == "novita":
+            llm_config["base_url"] = resolve_novita_base_url(args.api_base)
+            resolved_api_key = resolve_novita_api_key(args.api_key)
+            if resolved_api_key:
+                llm_config["api_key"] = resolved_api_key
         elif args.llm in {"atlascloud", "atlas-cloud", "atlas"}:
             llm_config["type"] = "atlascloud"
             if args.model == "qwen3:8b":
@@ -4116,6 +4131,13 @@ def main():
     import logging
 
     import dotenv
+
+    # Before Python 3.15, Windows encodes piped or redirected output with the ANSI
+    # code page (cp1252, GBK, ...), which can't hold the emoji the CLI prints or
+    # arbitrary passage text. The MCP server captures this output and reads it as UTF-8.
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors=stream.errors)
 
     dotenv.load_dotenv()
 
