@@ -312,3 +312,5 @@ dropped and the wheel floor moved with it.
 - The IVF builder now uses at most one list per vector. Builds with at least `nlist`
   vectors are unchanged. Building from zero vectors still fails, now with a `ValueError`
   that says so.
+- Incremental adds keep the list count an index was built with, so a capped build logs a
+  warning to rebuild with `leann build --force` once the index has at least `nlist` chunks.

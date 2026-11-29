@@ -56,6 +56,7 @@ def test_ivf_builds_and_searches_fewer_chunks_than_the_default_nlist(tmp_path):
     labels = result.stdout.split("LABELS=")[-1].split()[0].split(",")
     assert labels[0] == "b"
     assert sorted(labels) == ["a", "b", "c"]
+    assert "building 3 lists instead of 100" in result.stderr
 
 
 def test_ivf_refuses_to_build_from_zero_vectors(tmp_path):

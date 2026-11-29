@@ -127,7 +127,20 @@ class IVFBuilder(LeannBackendBuilderInterface):
         )
         # k-means needs at least one vector per list, and a small folder can chunk into
         # fewer passages than the default 100 lists.
-        ivf = faiss.IndexIVFFlat(quantizer, dim, min(self.nlist, n), metric_enum)
+        nlist = min(self.nlist, n)
+        if nlist < self.nlist:
+            # Incremental adds keep this list count, so an index that grows from here
+            # searches more of itself per query until it is rebuilt.
+            logger.warning(
+                "IVF: building %d lists instead of %d because there are only %d vectors. "
+                "Once the index has at least %d chunks, rebuild it with "
+                "`leann build --force` to get the full list count.",
+                nlist,
+                self.nlist,
+                n,
+                self.nlist,
+            )
+        ivf = faiss.IndexIVFFlat(quantizer, dim, nlist, metric_enum)
         ivf.train(data)
         ivf.set_direct_map_type(faiss.DirectMap.Hashtable)
         faiss_ids = np.arange(n, dtype=np.int64)
