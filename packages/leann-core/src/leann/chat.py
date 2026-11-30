@@ -8,7 +8,7 @@ import difflib
 import logging
 import os
 from abc import ABC, abstractmethod
-from typing import Any, Optional, cast
+from typing import Any, Callable, Optional, cast
 
 from .settings import (
     resolve_anthropic_api_key,
@@ -425,12 +425,11 @@ def validate_model_and_suggest(
     return None  # Model is valid or we can't check
 
 
-def _report_token_usage(usage: Any, emit: Any = print) -> None:
+def _report_token_usage(usage: Any, emit: Callable[[str], Any]) -> None:
     """Report token counts from an OpenAI-style response through ``emit``.
 
-    ``usage`` is optional in the chat completions schema and many OpenAI-compatible
-    servers (llama.cpp, vLLM setups, some gateways) leave it out, so a missing value
-    must not turn a good completion into an error.
+    ``usage`` is optional in the chat completions schema (``Optional[CompletionUsage]``
+    in the openai SDK), so a missing value must not turn a good completion into an error.
     """
     if usage is None:
         return
@@ -880,7 +879,7 @@ class OpenAIChat(LLMInterface):
 
         try:
             response = cast(Any, self.client.chat.completions).create(**params)
-            _report_token_usage(response.usage)
+            _report_token_usage(response.usage, print)
             if response.choices[0].finish_reason == "length":
                 print("The query is exceeding the maximum allowed number of tokens")
             return response.choices[0].message.content.strip()
@@ -1025,7 +1024,7 @@ class MiniMaxChat(LLMInterface):
 
         try:
             response = cast(Any, self.client.chat.completions).create(**params)
-            _report_token_usage(response.usage)
+            _report_token_usage(response.usage, print)
             if response.choices[0].finish_reason == "length":
                 print("The query is exceeding the maximum allowed number of tokens")
             return response.choices[0].message.content.strip()
@@ -1253,7 +1252,7 @@ class LiteLLMChat(LLMInterface):
 
         try:
             response = cast(Any, litellm.completion(**params))
-            _report_token_usage(response.usage)
+            _report_token_usage(response.usage, print)
             if response.choices[0].finish_reason == "length":
                 print("The query is exceeding the maximum allowed number of tokens")
             return response.choices[0].message.content.strip()

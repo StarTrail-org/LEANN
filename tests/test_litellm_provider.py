@@ -147,6 +147,16 @@ class TestLiteLLMChat:
 
         assert result == "Hello from LiteLLM!"
 
+    def test_ask_reports_usage_counts(self, capsys):
+        from leann.chat import LiteLLMChat
+
+        with patch("litellm.completion", return_value=_make_response("Hello from LiteLLM!")):
+            LiteLLMChat(model="gpt-4o").ask("Hello")
+
+        assert "Total tokens = 100, prompt tokens = 50, completion tokens = 50" in (
+            capsys.readouterr().out
+        )
+
     def test_ask_sets_drop_params_by_default(self):
         from leann.chat import LiteLLMChat
 
