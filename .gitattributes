@@ -1,0 +1,10 @@
+# docs/CHANGELOG.md is append-only: every pull request adds its entry at the
+# bottom, so any two concurrent pull requests collide there even when their
+# code does not overlap. Merging a batch makes this quadratic -- each merge
+# re-conflicts every pull request still open.
+#
+# `union` is a built-in git merge driver that keeps the lines from both sides
+# instead of writing conflict markers, which is the correct resolution for an
+# append-only log. Ordering within the merged region follows the two sides, so
+# check the result when entry order matters.
+docs/CHANGELOG.md merge=union
