@@ -137,6 +137,16 @@ class TestLiteLLMChat:
         assert result == "Hello from LiteLLM!"
         m.assert_called_once()
 
+    def test_ask_without_usage_returns_response(self):
+        from leann.chat import LiteLLMChat
+
+        response = _make_response("Hello from LiteLLM!")
+        response.usage = None
+        with patch("litellm.completion", return_value=response):
+            result = LiteLLMChat(model="gpt-4o").ask("Hello")
+
+        assert result == "Hello from LiteLLM!"
+
     def test_ask_sets_drop_params_by_default(self):
         from leann.chat import LiteLLMChat
 
