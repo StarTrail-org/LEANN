@@ -301,6 +301,19 @@ dropped and the wheel floor moved with it.
   "cr�me br�l�e" without an error.
 - `leann.cli.main` now writes stdout and stderr as UTF-8 on every platform, including when
   `PYTHONIOENCODING` names another codec. Output to a console is unchanged.
+## 2026-11-25: IVF indexes build from folders with fewer than 100 chunks
+
+- IVF clusters vectors into `nlist` lists with k-means, and FAISS refuses to train on
+  fewer vectors than lists. With the default `nlist=100`, builds of 1 to 99 vectors failed
+  with "Number of training points (2) should be at least as large as number of clusters
+  (100)". The MCP `leann_build` tool defaults to IVF, so it failed on any folder that
+  chunked into fewer than 100 passages.
+- The IVF builder now uses at most one list per vector. Builds with at least `nlist`
+  vectors are unchanged. Building from zero vectors still fails, now with a `ValueError`
+  that says so.
+- Incremental adds keep the list count an index was built with, so a capped build logs a
+  warning to rebuild with `leann build --force` once the index has at least `nlist` chunks.
+
 ## 2026-11-27: WeChat indexing keeps colons in message bodies
 
 - The `WeChatHistoryReader` in `apps/history_data/wechat_history.py` — the copy that
