@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import json
+import logging
 import os
 import pickle
 import re
@@ -182,6 +183,20 @@ def suppress_cpp_output(suppress: bool = True):
     old_sys_stdout = sys.stdout
     old_sys_stderr = sys.stderr
 
+    # Logging handlers keep the stream they were created with, and the old sys.stderr
+    # writes to fd 2, so move them to the real stderr too, or library warnings vanish.
+    loggers = [logging.getLogger()] + [
+        candidate
+        for candidate in logging.Logger.manager.loggerDict.values()
+        if isinstance(candidate, logging.Logger)
+    ]
+    stderr_handlers: list[logging.StreamHandler[Any]] = [
+        handler
+        for logger in loggers
+        for handler in logger.handlers
+        if isinstance(handler, logging.StreamHandler) and handler.stream is old_sys_stderr
+    ]
+
     try:
         # 3. Redirect OS-level fds to /dev/null → silences C++ output
         devnull = os.open(os.devnull, os.O_WRONLY)
@@ -192,11 +207,15 @@ def suppress_cpp_output(suppress: bool = True):
         # 4. Point Python's sys.stdout/stderr at the real terminal
         sys.stdout = py_stdout
         sys.stderr = py_stderr
+        for handler in stderr_handlers:
+            handler.setStream(py_stderr)
 
         yield
     finally:
         # 5. Restore everything
         #    Flush wrappers first (they still need the saved fds to be open)
+        for handler in stderr_handlers:
+            handler.setStream(old_sys_stderr)
         py_stdout.flush()
         py_stderr.flush()
 
@@ -3480,6 +3499,7 @@ Examples:
             searcher = LeannSearcher(
                 index_path=index_path,
                 enable_warmup=args.enable_warmup,
+                recompute_embeddings=args.recompute_embeddings,
                 use_daemon=args.use_daemon,
                 daemon_ttl_seconds=args.daemon_ttl,
             )
@@ -3489,7 +3509,6 @@ Examples:
                 complexity=args.complexity,
                 beam_width=args.beam_width,
                 prune_ratio=args.prune_ratio,
-                recompute_embeddings=args.recompute_embeddings,
                 pruning_strategy=args.pruning_strategy,
                 provider_options=provider_options if provider_options else None,
                 metadata_filters=metadata_filters,
@@ -3707,7 +3726,11 @@ Examples:
                 print(f"Error: --metadata-filters is not valid JSON: {e}")
                 return
 
-        chat = LeannChat(index_path=index_path, llm_config=llm_config)
+        chat = LeannChat(
+            index_path=index_path,
+            llm_config=llm_config,
+            recompute_embeddings=args.recompute_embeddings,
+        )
 
         llm_kwargs: dict[str, Any] = {}
         if args.thinking_budget:
@@ -3721,7 +3744,6 @@ Examples:
                 complexity=args.complexity,
                 beam_width=args.beam_width,
                 prune_ratio=args.prune_ratio,
-                recompute_embeddings=args.recompute_embeddings,
                 pruning_strategy=args.pruning_strategy,
                 metadata_filters=metadata_filters,
                 llm_kwargs=llm_kwargs,
@@ -4128,8 +4150,6 @@ Examples:
 
 
 def main():
-    import logging
-
     import dotenv
 
     # Before Python 3.15, Windows encodes piped or redirected output with the ANSI
