@@ -8,7 +8,6 @@ import logging
 import os
 import pickle
 import re
-import subprocess
 import time
 import warnings
 from abc import ABC, abstractmethod
@@ -430,6 +429,24 @@ class Fts5BM25Index(BM25Index):
             conn.commit()
         finally:
             conn.close()
+
+    def update(self, remove_ids: list[str], documents: list[dict[str, Any]]) -> None:
+        """Delete passages by ID and insert new ones, tokenized the way fit() chose."""
+        conn = self._connect()
+        conn.executemany("DELETE FROM bm25_passages WHERE id = ?", ((pid,) for pid in remove_ids))
+        conn.executemany(
+            "INSERT INTO bm25_passages(id, text) VALUES (?, ?)",
+            (
+                (
+                    d["id"],
+                    _CJK_RUN.sub(_fts5_cjk_ngrams, d.get("text", ""))
+                    if self._cjk_ngrams
+                    else d.get("text", ""),
+                )
+                for d in documents
+            ),
+        )
+        conn.commit()
 
     def search(self, query: str, top_k: int = 5) -> list["SearchResult"]:
         # Expand CJK terms to the same n-grams used at index time. Older
@@ -918,6 +935,26 @@ class LeannBuilder:
         with open(offset_file, "wb") as f:
             pickle.dump(offset_map, f)
 
+    @staticmethod
+    def _update_bm25(
+        meta: dict[str, Any],
+        index_dir: Path,
+        remove_ids: list[str],
+        chunks: list[dict[str, Any]],
+    ) -> None:
+        """Apply an update's removals and additions to the index's FTS5 BM25 artifact."""
+        db_name = meta.get("bm25_db")
+        if meta.get("bm25_backend") != "fts5" or not db_name:
+            return
+        db_path = index_dir / db_name
+        if not db_path.exists():
+            return
+        bm25 = Fts5BM25Index(str(db_path))
+        try:
+            bm25.update(remove_ids, chunks)
+        finally:
+            bm25.close()
+
     def update_index(self, index_path: str, remove_passage_ids: Optional[list[str]] = None) -> None:
         """Append new passages and vectors to an existing index (HNSW or IVF).
         For IVF, optional remove_passage_ids removes those ids first (e.g. from file-change API).
@@ -950,6 +987,7 @@ class LeannBuilder:
 
         offset_map = load_offset_map(offset_file)
         existing_ids = set(offset_map.keys())
+        removed_ids: list[str] = []
 
         # IVF: optional delete (for reindex / file-change: remove then re-insert)
         if remove_passage_ids and backend_name == "ivf":
@@ -971,6 +1009,7 @@ class LeannBuilder:
             for pid in remove_passage_ids:
                 offset_map.pop(pid, None)
             existing_ids -= set(remove_passage_ids)
+            removed_ids = list(remove_passage_ids)
 
             # Compact passages.jsonl: rewrite keeping only entries in offset_map
             self._compact_passages(passages_file, offset_file, offset_map)
@@ -979,6 +1018,7 @@ class LeannBuilder:
             meta["total_passages"] = len(offset_map)
             with open(meta_path, "w", encoding="utf-8") as f:
                 json.dump(meta, f, indent=2)
+            self._update_bm25(meta, index_dir, removed_ids, [])
             self.chunks.clear()
             return
 
@@ -993,10 +1033,12 @@ class LeannBuilder:
         distance_metric = meta_backend_kwargs.get(
             "distance_metric", self.backend_kwargs.get("distance_metric", "mips")
         ).lower()
+        # The metadata records whether the index file keeps its embeddings, and HNSWSearcher
+        # opens the file by that record. This builder's is_recompute (``leann build`` passes
+        # --recompute, on by default) must not decide it: pruning an index recorded as unpruned
+        # leaves a file that every search crashes on.
         needs_recompute = bool(
-            meta.get("is_pruned")
-            or meta_backend_kwargs.get("is_recompute")
-            or self.backend_kwargs.get("is_recompute")
+            meta.get("is_pruned", meta_backend_kwargs.get("is_recompute", False))
         )
 
         valid_chunks: list[dict[str, Any]] = []
@@ -1023,6 +1065,7 @@ class LeannBuilder:
             meta["total_passages"] = len(offset_map)
             with open(meta_path, "w", encoding="utf-8") as f:
                 json.dump(meta, f, indent=2)
+            self._update_bm25(meta, index_dir, removed_ids, [])
             self.chunks.clear()
             return
 
@@ -1110,6 +1153,7 @@ class LeannBuilder:
                 with open(offset_file, "wb") as f:
                     pickle.dump(offset_map, f)
                 raise
+            self._update_bm25(meta, index_dir, removed_ids, valid_chunks)
             self.chunks.clear()
             return
 
@@ -1264,6 +1308,7 @@ class LeannBuilder:
         meta["total_passages"] = len(offset_map)
         with open(meta_path, "w", encoding="utf-8") as f:
             json.dump(meta, f, indent=2)
+        self._update_bm25(meta, index_dir, [], valid_chunks)
 
         logger.info(
             "Appended %d passages to index '%s'. New total: %d",
@@ -1423,9 +1468,10 @@ class LeannSearcher:
             )
             vector_weight = kwargs.pop("gemma")
 
-        # Handle grep search
+        # Handle grep search. Grep scans every passage, so metadata filters
+        # run before top_k instead of on a pre-truncated candidate list.
         if use_grep:
-            return self._grep_search(query, top_k)
+            return self._grep_search(query, top_k, metadata_filters)
 
         logger.info("🔍 LeannSearcher.search() called:")
         logger.info(f"  Query: '{query}'")
@@ -1746,54 +1792,44 @@ class LeannSearcher:
                 logger.warning(f"Passage file missing: {passage_file}")
         return shards
 
-    def _grep_search(self, query: str, top_k: int = 5) -> list[SearchResult]:
-        """Perform grep-based search on raw passages"""
+    def _grep_search(
+        self,
+        query: str,
+        top_k: int = 5,
+        metadata_filters: Optional[dict[str, dict[str, Union[str, int, float, bool, list]]]] = None,
+    ) -> list[SearchResult]:
+        """Search the decoded passage text for a case-insensitive literal query."""
         jsonl_files = self._passage_jsonl_files()
         if not jsonl_files:
             raise FileNotFoundError("No .jsonl passages file found for grep search")
 
+        normalized_query = query.lower()
         matches = []
-        try:
-            for jsonl_file in jsonl_files:
-                # grep prefixes "file:line:" across files, so grep each shard separately.
-                cmd = ["grep", "-i", "-n", query, jsonl_file]
-                result = subprocess.run(cmd, capture_output=True, text=True, check=False)
-
-                if result.returncode == 1:
-                    continue
-                elif result.returncode != 0:
-                    raise RuntimeError(f"Grep failed: {result.stderr}")
-
-                for line in result.stdout.strip().split("\n"):
-                    if not line:
-                        continue
-                    parts = line.split(":", 1)
-                    if len(parts) != 2:
-                        continue
-
+        for jsonl_file in jsonl_files:
+            with open(jsonl_file, encoding="utf-8") as passage_file:
+                for line_number, line in enumerate(passage_file, start=1):
                     try:
-                        data = json.loads(parts[1])
-                        text = data.get("text", "")
-                        score = text.lower().count(query.lower())
+                        data = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
 
+                    text = data.get("text", "")
+                    score = text.lower().count(normalized_query)
+                    if score:
                         matches.append(
                             SearchResult(
-                                id=data.get("id", parts[0]),
+                                id=data.get("id", str(line_number)),
                                 text=text,
                                 metadata=data.get("metadata", {}),
                                 score=float(score),
                             )
                         )
-                    except json.JSONDecodeError:
-                        continue
 
-            matches.sort(key=lambda x: x.score, reverse=True)
-            return matches[:top_k]
+        if metadata_filters:
+            matches = self.passage_manager.filter_search_results(matches, metadata_filters)
 
-        except FileNotFoundError:
-            raise RuntimeError(
-                "grep command not found. Please install grep or use semantic search."
-            )
+        matches.sort(key=lambda x: x.score, reverse=True)
+        return matches[:top_k]
 
     def cleanup(self):
         """Explicitly cleanup embedding server and backend index resources.

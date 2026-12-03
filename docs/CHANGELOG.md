@@ -288,3 +288,54 @@ dropped and the wheel floor moved with it.
   hardcoded file, so multi-shard indexes no longer drop matches.
 - Nothing that worked before stops working: an index named `documents` resolves the same
   file as before, and a genuinely missing passages file still raises the same error.
+
+## 2026-11-25: The CLI writes UTF-8, so the MCP tools work on Windows
+
+- Before Python 3.15, Windows encodes piped or redirected output with the ANSI code page
+  (cp1252 on English systems). When the CLI's output was captured, `leann build` and
+  `leann list` raised `UnicodeEncodeError` at their first emoji, and `leann search` did
+  the same on passage text outside the code page. The MCP server runs the CLI through a
+  pipe, so `leann_build` and `leann_list` failed on every call there.
+- Text inside the code page was written in it, and the MCP server decodes the output as
+  UTF-8 (#391) with replacement, so `leann_search` returned "crème brûlée" as
+  "cr�me br�l�e" without an error.
+- `leann.cli.main` now writes stdout and stderr as UTF-8 on every platform, including when
+  `PYTHONIOENCODING` names another codec. Output to a console is unchanged.
+## 2026-11-25: IVF indexes build from folders with fewer than 100 chunks
+
+- IVF clusters vectors into `nlist` lists with k-means, and FAISS refuses to train on
+  fewer vectors than lists. With the default `nlist=100`, builds of 1 to 99 vectors failed
+  with "Number of training points (2) should be at least as large as number of clusters
+  (100)". The MCP `leann_build` tool defaults to IVF, so it failed on any folder that
+  chunked into fewer than 100 passages.
+- The IVF builder now uses at most one list per vector. Builds with at least `nlist`
+  vectors are unchanged. Building from zero vectors still fails, now with a `ValueError`
+  that says so.
+- Incremental adds keep the list count an index was built with, so a capped build logs a
+  warning to rebuild with `leann build --force` once the index has at least `nlist` chunks.
+
+## 2026-11-26: Deleting every indexed file now removes the index
+
+- The 2026-11-20 fix covered the delta path, but the same "No documents found" guard still
+  existed in the full rebuild that HNSW falls back to when files are only deleted. When every
+  indexed file had been removed, the rebuild loaded nothing, printed "No documents found", and
+  returned with the old index intact and the sync snapshot uncommitted, so `leann search` kept
+  returning the deleted passages and every later build repeated the message.
+- The rebuild now asks the synchronizers what they currently track and reads the corpus
+  definition the index was built from (the `--file-types` and `--include-hidden` scope recorded
+  in the index's sync roots). If the index exists, the build compared a previous snapshot against
+  a corpus it actually observed, and nothing is tracked anymore under that same corpus
+  definition, the whole corpus was deleted: the index directory is removed (the same one
+  `leann remove` deletes), the empty state is committed so the next build starts clean, and the
+  command says so explicitly.
+- An empty tracked set is only treated as a deletion when this build runs with the same corpus
+  definition the index was built from. A build that never observed the corpus — a `--docs` path
+  that does not exist, or a directory the index has no snapshot for — never deletes anything; a
+  `--file-types` or `--include-hidden` value that matches nothing empties the tracked set while
+  every indexed file is still on disk and keeps the index, and an index with no recorded corpus
+  definition is kept too. All of these report "No documents found". Files that still exist but
+  yield no text keep the previous behaviour — "No documents found" with the index untouched,
+  since the index is still valid. A file that merely cannot be read (permissions) is still
+  present: what the synchronizer tracks is decided without reading file contents, so an
+  unreadable file stays a tracked path and never triggers the removal — only a tracked set
+  that is genuinely empty does.

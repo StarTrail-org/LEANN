@@ -144,6 +144,14 @@ leann ask my-notes \
   --api-base http://localhost:1234/v1 \
   --api-key local-dev-key
 
+# Query a local Rapid-MLX server (Apple Silicon)
+# Start it first: rapid-mlx serve qwen3.5-4b-4bit --port 8000
+leann ask my-notes \
+  --llm openai \
+  --model qwen3.5-4b-4bit \
+  --api-base http://localhost:8000/v1 \
+  --api-key local
+
 # Query an Ollama instance running on another box
 leann ask my-notes \
   --llm ollama \
@@ -343,7 +351,7 @@ leann build my-docs \
 **LiteLLM** (`--llm litellm`)
 - **Pros**: One provider for 100+ backends (OpenAI, Anthropic, Gemini, Bedrock, Vertex, Azure, Groq, OpenRouter, ...) via a single interface; the model prefix picks the backend
 - **Cons**: Requires the optional dependency (`pip install "leann-core[litellm]"`)
-- **Models**: prefix the model with its provider, e.g. `gpt-4o` (OpenAI), `anthropic/claude-haiku-4-5`, `gemini/gemini-2.5-flash`, `openrouter/meta-llama/llama-3.1-70b-instruct`
+- **Models**: prefix the model with its provider, e.g. `gpt-4o` (OpenAI), `anthropic/claude-haiku-4-5`, `gemini/gemini-3.5-flash-lite`, `openrouter/meta-llama/llama-3.1-70b-instruct`
 - **Credentials**: reads each provider's own env var automatically (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...). To route through a self-hosted LiteLLM proxy instead, pass `--api-base http://localhost:4000 --api-key <virtual-key>` (or set `LITELLM_BASE_URL` / `LITELLM_API_KEY`)
 - **Thinking Budget**: `--thinking-budget low/medium/high` maps to LiteLLM's unified `reasoning_effort` and is dropped for models that don't reason
 

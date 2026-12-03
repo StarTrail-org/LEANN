@@ -113,6 +113,8 @@ class IVFBuilder(LeannBackendBuilderInterface):
         data = np.ascontiguousarray(data)
         dim = self.dimensions or data.shape[1]
         n = data.shape[0]
+        if n == 0:
+            raise ValueError("Cannot build an IVF index from zero vectors.")
         metric_enum = _get_metric_map().get(self.distance_metric.lower())
         if metric_enum is None:
             raise ValueError(f"Unsupported distance_metric '{self.distance_metric}'.")
@@ -123,7 +125,22 @@ class IVFBuilder(LeannBackendBuilderInterface):
         quantizer = (
             faiss.IndexFlatL2(dim) if metric_enum == faiss.METRIC_L2 else faiss.IndexFlatIP(dim)
         )
-        ivf = faiss.IndexIVFFlat(quantizer, dim, self.nlist, metric_enum)
+        # k-means needs at least one vector per list, and a small folder can chunk into
+        # fewer passages than the default 100 lists.
+        nlist = min(self.nlist, n)
+        if nlist < self.nlist:
+            # Incremental adds keep this list count, so an index that grows from here
+            # searches more of itself per query until it is rebuilt.
+            logger.warning(
+                "IVF: building %d lists instead of %d because there are only %d vectors. "
+                "Once the index has at least %d chunks, rebuild it with "
+                "`leann build --force` to get the full list count.",
+                nlist,
+                self.nlist,
+                n,
+                self.nlist,
+            )
+        ivf = faiss.IndexIVFFlat(quantizer, dim, nlist, metric_enum)
         ivf.train(data)
         ivf.set_direct_map_type(faiss.DirectMap.Hashtable)
         faiss_ids = np.arange(n, dtype=np.int64)

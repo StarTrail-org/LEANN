@@ -31,6 +31,8 @@ from .settings import (
     resolve_litellm_base_url,
     resolve_minimax_api_key,
     resolve_minimax_base_url,
+    resolve_novita_api_key,
+    resolve_novita_base_url,
     resolve_ollama_host,
     resolve_openai_api_key,
     resolve_openai_base_url,
@@ -54,6 +56,13 @@ def _build_text_file_extractor() -> dict[str, FallbackTextReader]:
     return {
         ext: FallbackTextReader() for ext in DEFAULT_INDEX_EXTENSIONS if ext.lower() not in covered
     }
+
+
+class _CaseInsensitiveExtensions(frozenset):
+    """SimpleDirectoryReader tests `path.suffix in required_exts` with the suffix as spelled."""
+
+    def __contains__(self, suffix: object) -> bool:
+        return isinstance(suffix, str) and super().__contains__(suffix.lower())
 
 
 # Plain-text extensions read through FallbackTextReader so Latin-1 /
@@ -1747,13 +1756,7 @@ Examples:
                 print(f"❌ Error processing individual files: {e}")
 
         # Define file extensions to process
-        if custom_file_types:
-            # Parse custom file types from comma-separated string
-            code_extensions = [ext.strip() for ext in custom_file_types.split(",") if ext.strip()]
-            # Ensure extensions start with a dot
-            code_extensions = [ext if ext.startswith(".") else f".{ext}" for ext in code_extensions]
-        else:
-            code_extensions = list(DEFAULT_INDEX_EXTENSIONS)
+        code_extensions = parse_include_extensions(custom_file_types)
 
         # Process each directory
         if directories:
@@ -1772,10 +1775,12 @@ Examples:
             docs_path = Path(docs_dir).resolve()
 
             # Check if we should process PDFs
-            should_process_pdfs = custom_file_types is None or ".pdf" in custom_file_types
+            should_process_pdfs = ".pdf" in code_extensions
 
             if should_process_pdfs:
-                for file_path in docs_path.rglob("*.pdf"):
+                for file_path in docs_path.rglob("*"):
+                    if file_path.suffix.lower() != ".pdf":
+                        continue
                     # Check if file matches any exclude pattern
                     try:
                         # Ensure both paths are resolved before computing relativity
@@ -1849,7 +1854,7 @@ Examples:
                         docs_dir,
                         recursive=True,
                         encoding="utf-8",
-                        required_exts=other_file_extensions,
+                        required_exts=_CaseInsensitiveExtensions(other_file_extensions),
                         file_extractor=TEXT_FILE_EXTRACTOR,
                         exclude_hidden=not include_hidden,
                         filename_as_id=True,
@@ -2498,6 +2503,23 @@ Examples:
         directories, files, _, _ = self._load_sync_scope(index_dir)
         return directories + files
 
+    def _build_scope_matches_recorded(self, index_dir: Path, args) -> bool:
+        """Whether this run's filter scope is the corpus definition recorded for the index.
+
+        The tracked file set depends not only on the corpus but also on the scope the
+        flags re-derive (--file-types, --include-hidden), so an empty tracked set is
+        evidence that the corpus was deleted only when it matches the recorded scope.
+        A scope that cannot be read (no sync_roots.json, e.g. a very old index) keeps
+        the index: "No documents found" is always safe.
+        """
+        directories, files, extensions, include_hidden = self._load_sync_scope(index_dir)
+        if not directories and not files:
+            return False  # no readable recorded scope: a deletion cannot be confirmed
+        return (
+            set(self._parse_file_types(args.file_types)) == set(extensions)
+            and args.include_hidden == include_hidden
+        )
+
     def _resolve_index_for_watch(self, index_name: str) -> Optional[dict[str, Path]]:
         if self.index_exists(index_name):
             index_dir = self.indexes_dir / index_name
@@ -2840,6 +2862,43 @@ Examples:
                 docs_paths, args.file_types, include_hidden=args.include_hidden, args=args
             )
         if not all_texts:
+            # Nothing loaded. Three cases land here: every tracked file was deleted from
+            # disk — the surviving artifacts would keep serving deleted passages, so drop
+            # them — versus files that still exist but yielded no text, where the index is
+            # still valid and must be kept — versus a corpus this build never observed: a
+            # --docs path that does not exist leaves no synchronizer at all, and a root
+            # without a previous snapshot has nothing to compare against. Deletion must be
+            # observed, never inferred: the evidence is "no tracked path", and
+            # tracked_paths() applies the same membership rules the snapshot uses without
+            # reading file contents — a file that still exists but cannot be read
+            # (permissions) is still a tracked path, so it can never trigger the drop. An
+            # empty synchronizer list makes all() vacuously true, and a snapshot-less root
+            # tracking zero files says nothing about the indexed corpus, so both must fall
+            # through to "No documents found". The tracked set also depends on the build
+            # scope the flags re-derive: a --file-types / --include-hidden value that
+            # matches nothing empties it while every indexed file is still on disk, so the
+            # scope must also be the one the index was built from (see
+            # _build_scope_matches_recorded).
+            if (
+                synchronizers
+                and _existing_index_artifacts(index_dir)
+                and all(fs.tree is not None and not fs.tracked_paths() for fs in synchronizers)
+                and self._build_scope_matches_recorded(index_dir, args)
+            ):
+                import shutil
+
+                # Remove the same directory `leann remove` deletes, then recreate it so
+                # the committed snapshots and sync config record the now-empty corpus
+                # and the next build starts from that state instead of repeating this.
+                shutil.rmtree(index_dir)
+                index_dir.mkdir(parents=True)
+                self._commit_synchronizers(synchronizers)
+                self._write_sync_config_for_docs(index_dir, docs_paths, args, build_config)
+                print(
+                    f"Removed index '{index_name}' because every indexed file was deleted "
+                    f"({index_dir}); `leann remove {index_name}` is the manual equivalent."
+                )
+                return
             print("No documents found")
             return
 
@@ -3616,6 +3675,11 @@ Examples:
             resolved_api_key = resolve_minimax_api_key(args.api_key)
             if resolved_api_key:
                 llm_config["api_key"] = resolved_api_key
+        elif args.llm == "novita":
+            llm_config["base_url"] = resolve_novita_base_url(args.api_base)
+            resolved_api_key = resolve_novita_api_key(args.api_key)
+            if resolved_api_key:
+                llm_config["api_key"] = resolved_api_key
         elif args.llm in {"atlascloud", "atlas-cloud", "atlas"}:
             llm_config["type"] = "atlascloud"
             if args.model == "qwen3:8b":
@@ -3920,6 +3984,11 @@ Examples:
             resolved_api_key = resolve_minimax_api_key(args.api_key)
             if resolved_api_key:
                 llm_config["api_key"] = resolved_api_key
+        elif args.llm == "novita":
+            llm_config["base_url"] = resolve_novita_base_url(args.api_base)
+            resolved_api_key = resolve_novita_api_key(args.api_key)
+            if resolved_api_key:
+                llm_config["api_key"] = resolved_api_key
         elif args.llm in {"atlascloud", "atlas-cloud", "atlas"}:
             llm_config["type"] = "atlascloud"
             if args.model == "qwen3:8b":
@@ -4062,6 +4131,13 @@ def main():
     import logging
 
     import dotenv
+
+    # Before Python 3.15, Windows encodes piped or redirected output with the ANSI
+    # code page (cp1252, GBK, ...), which can't hold the emoji the CLI prints or
+    # arbitrary passage text. The MCP server captures this output and reads it as UTF-8.
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors=stream.errors)
 
     dotenv.load_dotenv()
 
