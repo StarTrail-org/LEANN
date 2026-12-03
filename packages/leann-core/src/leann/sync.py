@@ -4,7 +4,7 @@ import pickle
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +71,7 @@ def parse_include_extensions(custom_file_types: Optional[str]) -> list[str]:
     """Return the extension allowlist used for sync/watch (matches build defaults)."""
     if not custom_file_types:
         return list(DEFAULT_INDEX_EXTENSIONS)
-    extensions = [ext.strip() for ext in custom_file_types.split(",") if ext.strip()]
+    extensions = [ext.strip().lower() for ext in custom_file_types.split(",") if ext.strip()]
     return [ext if ext.startswith(".") else f".{ext}" for ext in extensions]
 
 
@@ -93,6 +93,7 @@ def _iter_directory_files(
     root_dir: str,
     include_extensions: list[str],
     include_hidden: bool,
+    exclude: Optional[Callable[[Path], bool]] = None,
 ) -> list[str]:
     root = Path(root_dir).resolve()
     if not root.is_dir():
@@ -114,6 +115,8 @@ def _iter_directory_files(
             if not include_hidden and _path_has_hidden_segment(rel):
                 continue
             if not _extension_allowed(file_path, include_extensions):
+                continue
+            if exclude is not None and exclude(file_path):
                 continue
             if file_path.is_file():
                 paths.append(str(file_path))
@@ -175,6 +178,23 @@ class MerkleTree:
         return added, removed, modified
 
 
+class _SnapshotUnpickler(pickle.Unpickler):
+    _ALLOWED = {
+        ("leann.sync", "MerkleTree"),
+        ("leann.sync", "MerkleTreeNode"),
+    }
+
+    def find_class(self, module: str, name: str):
+        if (module, name) in self._ALLOWED:
+            return super().find_class(module, name)
+        raise pickle.UnpicklingError(
+            f"Global object {module}.{name} is not allowed in a sync snapshot"
+        )
+
+    def persistent_load(self, pid):
+        raise pickle.UnpicklingError("Persistent references are not allowed in a sync snapshot")
+
+
 class FileSynchronizer:
     def __init__(
         self,
@@ -185,6 +205,7 @@ class FileSynchronizer:
         include_hidden: bool = False,
         auto_load=True,
         snapshot_path: Optional[str] = None,
+        exclude: Optional[Callable[[Path], bool]] = None,
     ):
         self.root_dir = str(Path(root_dir).resolve()) if root_dir else None
         self.explicit_files = (
@@ -198,6 +219,8 @@ class FileSynchronizer:
         self.ignore_patterns = ignore_patterns
         self.include_extensions = include_extensions or list(DEFAULT_INDEX_EXTENSIONS)
         self.include_hidden = include_hidden
+        # Files under root_dir for which this returns True are not tracked (explicit files are).
+        self.exclude = exclude
         self._custom_snapshot_path = snapshot_path
         self._pending_tree: Optional[MerkleTree] = None
         self.tree: Optional[MerkleTree] = None
@@ -212,6 +235,7 @@ class FileSynchronizer:
                     self.root_dir,
                     self.include_extensions,
                     self.include_hidden,
+                    self.exclude,
                 )
             )
         for file_path in self.explicit_files:
@@ -298,7 +322,10 @@ class FileSynchronizer:
     def load_snapshot(self):
         try:
             with open(self.snapshot_path, "rb") as f:
-                self.tree = pickle.load(f)
+                tree = _SnapshotUnpickler(f).load()
+            if not isinstance(tree, MerkleTree):
+                raise pickle.UnpicklingError("Sync snapshot must contain a MerkleTree")
+            self.tree = tree
         except FileNotFoundError:
             self.tree = None
         except (
@@ -311,3 +338,7 @@ class FileSynchronizer:
         ) as exc:
             logger.warning("Cannot load sync snapshot %s: %s", self.snapshot_path, exc)
             self.tree = None
+
+    def tracked_paths(self) -> list[str]:
+        """Paths this synchronizer would include right now, using the same rules as the snapshot."""
+        return self._collect_paths()

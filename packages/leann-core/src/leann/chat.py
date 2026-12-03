@@ -8,7 +8,7 @@ import difflib
 import logging
 import os
 from abc import ABC, abstractmethod
-from typing import Any, Optional, cast
+from typing import Any, Callable, Optional, cast
 
 from .settings import (
     resolve_anthropic_api_key,
@@ -425,6 +425,20 @@ def validate_model_and_suggest(
     return None  # Model is valid or we can't check
 
 
+def _report_token_usage(usage: Any, emit: Callable[[str], Any]) -> None:
+    """Report token counts from an OpenAI-style response through ``emit``.
+
+    ``usage`` is optional in the chat completions schema (``Optional[CompletionUsage]``
+    in the openai SDK), so a missing value must not turn a good completion into an error.
+    """
+    if usage is None:
+        return
+    emit(
+        f"Total tokens = {usage.total_tokens}, prompt tokens = {usage.prompt_tokens}, "
+        f"completion tokens = {usage.completion_tokens}"
+    )
+
+
 class LLMInterface(ABC):
     """Abstract base class for a generic Language Model (LLM) interface."""
 
@@ -509,6 +523,7 @@ class OllamaChat(LLMInterface):
 
         # Handle thinking budget for reasoning models
         options = kwargs.copy()
+        think = None
         thinking_budget = kwargs.get("thinking_budget")
         if thinking_budget:
             # Remove thinking_budget from options as it's not a standard Ollama option
@@ -518,12 +533,11 @@ class OllamaChat(LLMInterface):
                 "gpt-oss:20b",
                 "gpt-oss:120b",
                 "deepseek-r1",
-                "deepseek-coder",
             ]
 
             if thinking_budget in ["low", "medium", "high"]:
                 if any(model in self.model.lower() for model in reasoning_supported_models):
-                    options["reasoning"] = {"effort": thinking_budget, "exclude": False}
+                    think = thinking_budget
                     logger.info(f"Applied reasoning effort={thinking_budget} to model {self.model}")
                 else:
                     logger.warning(
@@ -536,6 +550,9 @@ class OllamaChat(LLMInterface):
             "stream": False,  # Keep it simple for now
             "options": options,
         }
+        if think:
+            # `think` is a top-level request field; Ollama ignores it inside `options`
+            payload["think"] = think
         logger.debug(f"Sending request to Ollama: {payload}")
         try:
             logger.info("Sending request to Ollama and waiting for response...")
@@ -737,7 +754,7 @@ class HFChat(LLMInterface):
 class GeminiChat(LLMInterface):
     """LLM interface for Google Gemini models."""
 
-    def __init__(self, model: str = "gemini-2.5-flash", api_key: Optional[str] = None):
+    def __init__(self, model: str = "gemini-3.5-flash-lite", api_key: Optional[str] = None):
         self.model = model
         self.api_key = api_key or os.getenv("GEMINI_API_KEY")
 
@@ -862,9 +879,7 @@ class OpenAIChat(LLMInterface):
 
         try:
             response = cast(Any, self.client.chat.completions).create(**params)
-            print(
-                f"Total tokens = {response.usage.total_tokens}, prompt tokens = {response.usage.prompt_tokens}, completion tokens = {response.usage.completion_tokens}"
-            )
+            _report_token_usage(response.usage, print)
             if response.choices[0].finish_reason == "length":
                 print("The query is exceeding the maximum allowed number of tokens")
             return response.choices[0].message.content.strip()
@@ -929,8 +944,12 @@ class AnthropicChat(LLMInterface):
 
             response = self.client.messages.create(**params)
 
-            # Extract text from response
-            response_text = response.content[0].text
+            # Extract text from response. Models with thinking enabled return
+            # non-text blocks (e.g. "thinking") before the text, so join only
+            # the text blocks instead of reading content[0].
+            response_text = "".join(
+                block.text for block in response.content if getattr(block, "type", None) == "text"
+            )
 
             # Log token usage
             print(
@@ -1005,9 +1024,7 @@ class MiniMaxChat(LLMInterface):
 
         try:
             response = cast(Any, self.client.chat.completions).create(**params)
-            print(
-                f"Total tokens = {response.usage.total_tokens}, prompt tokens = {response.usage.prompt_tokens}, completion tokens = {response.usage.completion_tokens}"
-            )
+            _report_token_usage(response.usage, print)
             if response.choices[0].finish_reason == "length":
                 print("The query is exceeding the maximum allowed number of tokens")
             return response.choices[0].message.content.strip()
@@ -1075,9 +1092,7 @@ class NovitaChat(LLMInterface):
 
         try:
             response = cast(Any, self.client.chat.completions).create(**params)
-            logger.info(
-                f"Total tokens = {response.usage.total_tokens}, prompt tokens = {response.usage.prompt_tokens}, completion tokens = {response.usage.completion_tokens}"
-            )
+            _report_token_usage(response.usage, logger.info)
             if response.choices[0].finish_reason == "length":
                 logger.warning("The query is exceeding the maximum allowed number of tokens")
             return response.choices[0].message.content.strip()
@@ -1134,9 +1149,7 @@ class AtlasCloudChat(LLMInterface):
 
         try:
             response = cast(Any, self.client.chat.completions).create(**params)
-            logger.info(
-                f"Total tokens = {response.usage.total_tokens}, prompt tokens = {response.usage.prompt_tokens}, completion tokens = {response.usage.completion_tokens}"
-            )
+            _report_token_usage(response.usage, logger.info)
             if response.choices[0].finish_reason == "length":
                 logger.warning("The query is exceeding the maximum allowed number of tokens")
             return response.choices[0].message.content.strip()
@@ -1153,7 +1166,7 @@ class LiteLLMChat(LLMInterface):
     Azure, Groq, OpenRouter, and many more:
         - ``gpt-4o`` -> OpenAI
         - ``anthropic/claude-haiku-4-5`` -> Anthropic
-        - ``gemini/gemini-2.5-flash`` -> Google Gemini
+        - ``gemini/gemini-3.5-flash-lite`` -> Google Gemini
         - ``openrouter/meta-llama/llama-3.1-70b-instruct`` -> OpenRouter
         - ``bedrock/anthropic.claude-3-5-sonnet-20240620-v1:0`` -> AWS Bedrock
 
@@ -1239,9 +1252,7 @@ class LiteLLMChat(LLMInterface):
 
         try:
             response = cast(Any, litellm.completion(**params))
-            print(
-                f"Total tokens = {response.usage.total_tokens}, prompt tokens = {response.usage.prompt_tokens}, completion tokens = {response.usage.completion_tokens}"
-            )
+            _report_token_usage(response.usage, print)
             if response.choices[0].finish_reason == "length":
                 print("The query is exceeding the maximum allowed number of tokens")
             return response.choices[0].message.content.strip()
@@ -1301,13 +1312,18 @@ def get_llm(llm_config: Optional[dict[str, Any]] = None) -> LLMInterface:
             base_url=llm_config.get("base_url"),
         )
     elif llm_type == "gemini":
-        return GeminiChat(model=model or "gemini-2.5-flash", api_key=llm_config.get("api_key"))
+        return GeminiChat(model=model or "gemini-3.5-flash-lite", api_key=llm_config.get("api_key"))
     elif llm_type == "anthropic":
-        return AnthropicChat(
-            model=model or "claude-3-5-sonnet-20241022",
-            api_key=llm_config.get("api_key"),
-            base_url=llm_config.get("base_url"),
-        )
+        # The default model is AnthropicChat's signature default and nothing else.
+        # Naming it here as well is what let the two drift apart: the factory went on
+        # building a model Anthropic had retired long after the class had moved off it.
+        anthropic_kwargs: dict[str, Any] = {
+            "api_key": llm_config.get("api_key"),
+            "base_url": llm_config.get("base_url"),
+        }
+        if model:
+            anthropic_kwargs["model"] = model
+        return AnthropicChat(**anthropic_kwargs)
     elif llm_type == "minimax":
         return MiniMaxChat(
             model=model or "MiniMax-M2.5",
