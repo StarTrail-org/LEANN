@@ -1468,9 +1468,10 @@ class LeannSearcher:
             )
             vector_weight = kwargs.pop("gemma")
 
-        # Handle grep search
+        # Handle grep search. Grep scans every passage, so metadata filters
+        # run before top_k instead of on a pre-truncated candidate list.
         if use_grep:
-            return self._grep_search(query, top_k)
+            return self._grep_search(query, top_k, metadata_filters)
 
         logger.info("🔍 LeannSearcher.search() called:")
         logger.info(f"  Query: '{query}'")
@@ -1791,7 +1792,12 @@ class LeannSearcher:
                 logger.warning(f"Passage file missing: {passage_file}")
         return shards
 
-    def _grep_search(self, query: str, top_k: int = 5) -> list[SearchResult]:
+    def _grep_search(
+        self,
+        query: str,
+        top_k: int = 5,
+        metadata_filters: Optional[dict[str, dict[str, Union[str, int, float, bool, list]]]] = None,
+    ) -> list[SearchResult]:
         """Search the decoded passage text for a case-insensitive literal query."""
         jsonl_files = self._passage_jsonl_files()
         if not jsonl_files:
@@ -1818,6 +1824,9 @@ class LeannSearcher:
                                 score=float(score),
                             )
                         )
+
+        if metadata_filters:
+            matches = self.passage_manager.filter_search_results(matches, metadata_filters)
 
         matches.sort(key=lambda x: x.score, reverse=True)
         return matches[:top_k]

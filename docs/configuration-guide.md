@@ -144,6 +144,14 @@ leann ask my-notes \
   --api-base http://localhost:1234/v1 \
   --api-key local-dev-key
 
+# Query a local Rapid-MLX server (Apple Silicon)
+# Start it first: rapid-mlx serve qwen3.5-4b-4bit --port 8000
+leann ask my-notes \
+  --llm openai \
+  --model qwen3.5-4b-4bit \
+  --api-base http://localhost:8000/v1 \
+  --api-key local
+
 # Query an Ollama instance running on another box
 leann ask my-notes \
   --llm ollama \
