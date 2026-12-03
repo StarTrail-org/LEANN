@@ -222,10 +222,11 @@ class MetadataFilterEngine:
             Result of comparison
         """
         try:
-            # Try to convert both values to numbers for comparison
-            if isinstance(field_value, str) and isinstance(expected_value, str):
-                # Numeric metadata can also be stored as strings. Keep lexical
-                # ordering for dates and other strings that are not numbers.
+            both_strings = isinstance(field_value, str) and isinstance(expected_value, str)
+            mixed_integer = (isinstance(field_value, str) and isinstance(expected_value, int)) or (
+                isinstance(field_value, int) and isinstance(expected_value, str)
+            )
+            if both_strings or mixed_integer:
                 try:
                     field_decimal = Decimal(field_value)
                     expected_decimal = Decimal(expected_value)
@@ -233,7 +234,8 @@ class MetadataFilterEngine:
                         return compare_func(field_decimal, expected_decimal)
                 except InvalidOperation:
                     pass
-                return compare_func(field_value, expected_value)
+                if both_strings:
+                    return compare_func(field_value, expected_value)
 
             # Numeric comparison - attempt to convert to float
             field_num = (
