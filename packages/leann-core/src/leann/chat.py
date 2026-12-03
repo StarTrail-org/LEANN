@@ -754,7 +754,7 @@ class HFChat(LLMInterface):
 class GeminiChat(LLMInterface):
     """LLM interface for Google Gemini models."""
 
-    def __init__(self, model: str = "gemini-2.5-flash", api_key: Optional[str] = None):
+    def __init__(self, model: str = "gemini-3.5-flash-lite", api_key: Optional[str] = None):
         self.model = model
         self.api_key = api_key or os.getenv("GEMINI_API_KEY")
 
@@ -1166,7 +1166,7 @@ class LiteLLMChat(LLMInterface):
     Azure, Groq, OpenRouter, and many more:
         - ``gpt-4o`` -> OpenAI
         - ``anthropic/claude-haiku-4-5`` -> Anthropic
-        - ``gemini/gemini-2.5-flash`` -> Google Gemini
+        - ``gemini/gemini-3.5-flash-lite`` -> Google Gemini
         - ``openrouter/meta-llama/llama-3.1-70b-instruct`` -> OpenRouter
         - ``bedrock/anthropic.claude-3-5-sonnet-20240620-v1:0`` -> AWS Bedrock
 
@@ -1312,7 +1312,7 @@ def get_llm(llm_config: Optional[dict[str, Any]] = None) -> LLMInterface:
             base_url=llm_config.get("base_url"),
         )
     elif llm_type == "gemini":
-        return GeminiChat(model=model or "gemini-2.5-flash", api_key=llm_config.get("api_key"))
+        return GeminiChat(model=model or "gemini-3.5-flash-lite", api_key=llm_config.get("api_key"))
     elif llm_type == "anthropic":
         # The default model is AnthropicChat's signature default and nothing else.
         # Naming it here as well is what let the two drift apart: the factory went on
