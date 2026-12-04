@@ -65,7 +65,8 @@ configs = searcher.search("server_port=", use_grep=True)
 
 1. Read each passage JSONL shard declared by the index.
 2. Decode each JSON line and look for the query as a case-insensitive literal in the passage text.
-3. Rank matching passages by occurrence count and return up to `top_k` results.
+3. If `metadata_filters` is set, keep only passages that pass those filters. The operators are the same as for semantic search.
+4. Rank the remaining passages by occurrence count and return up to `top_k`.
 
 ### Scoring Algorithm
 
