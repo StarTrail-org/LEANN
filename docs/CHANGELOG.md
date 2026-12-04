@@ -339,3 +339,18 @@ dropped and the wheel floor moved with it.
   present: what the synchronizer tracks is decided without reading file contents, so an
   unreadable file stays a tracked path and never triggers the removal — only a tracked set
   that is genuinely empty does.
+
+## 2026-11-27: WeChat indexing keeps colons in message bodies
+
+- The `WeChatHistoryReader` in `apps/history_data/wechat_history.py` — the copy that
+  `leann index-wechat` and `apps/wechat_rag.py` import — still stripped any leading `word:`
+  prefix from message content. Any caller that resolved an export directory indexed
+  `Reminder: buy milk tomorrow` as `buy milk tomorrow`, `10:30 meeting at noon` as
+  `30 meeting at noon`, and turned `Note:` into the empty string, so `_is_text_message`
+  dropped the message entirely.
+- #465 fixed this strip only in the unimported duplicate `WeChatHistoryReader` inside
+  `packages/leann-core/src/leann/readers.py` (the 2026-11-17 entry above describes that copy,
+  which no code imports), and the regression test loaded that copy by path, so it stayed
+  green while the shipped reader stayed broken.
+- The live reader now strips only a `wxid_…:` prefix, the duplicate class is deleted, and the
+  test imports the reader that both entry points construct.
