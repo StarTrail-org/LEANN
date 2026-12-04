@@ -60,6 +60,7 @@ def test_reconstruct_build_args_replays_stored_build_config(tmp_path, monkeypatc
             "graph_degree": 48,
             "complexity": 96,
             "num_threads": 4,
+            "pq_bytes": 32,
             "compact": True,
             "recompute": False,
             "embedding_api_base": "https://stored.example/v1",
@@ -87,6 +88,7 @@ def test_reconstruct_build_args_replays_stored_build_config(tmp_path, monkeypatc
     assert parsed.graph_degree == 48
     assert parsed.complexity == 96
     assert parsed.num_threads == 4
+    assert parsed.pq_bytes == 32
     assert parsed.compact is True
     assert parsed.recompute is False
     assert parsed.embedding_api_base == "https://stored.example/v1"

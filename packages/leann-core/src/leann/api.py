@@ -516,6 +516,8 @@ class LeannBuilder:
                     stacklevel=2,
                 )
                 backend_kwargs["is_compact"] = False
+        elif backend_kwargs.get("pq_bytes"):
+            raise ValueError(f"pq_bytes applies to the hnsw backend only, not {backend_name}.")
 
         backend_factory: Optional[LeannBackendFactoryInterface] = BACKEND_REGISTRY.get(backend_name)
         if backend_factory is None:
@@ -1287,6 +1289,10 @@ class LeannBuilder:
                 else:
                     index.add(embeddings.shape[0], faiss.swig_ptr(embeddings))
                 faiss.write_index(index, str(index_file))
+                if meta_backend_kwargs.get("pq_bytes"):
+                    from leann_backend_hnsw.pq_codes import append_pq_codes
+
+                    append_pq_codes(index_dir, index_prefix, embeddings)
             finally:
                 if server_started and server_manager is not None:
                     server_manager.stop_server()
