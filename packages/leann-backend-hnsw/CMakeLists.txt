@@ -111,4 +111,8 @@ set(FAISS_BUILD_AVX512 OFF CACHE BOOL "" FORCE)
 # IMPORTANT: Disable building AVX versions to speed up compilation
 set(FAISS_BUILD_AVX_VERSIONS OFF CACHE BOOL "" FORCE)
 
+# faiss-cpu (used by the IVF backend) registers its SWIG types in the default type table. Give
+# these bindings their own table so neither module wraps the other's objects in one process.
+add_compile_definitions(SWIG_TYPE_TABLE=leann_backend_hnsw)
+
 add_subdirectory(third_party/faiss)
