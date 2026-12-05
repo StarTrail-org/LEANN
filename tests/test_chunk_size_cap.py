@@ -65,13 +65,14 @@ def test_chunks_do_not_depend_on_the_folder_path(tmp_path, chunk):
     # The file's path is metadata: it is stored beside each chunk but never embedded,
     # so it must not take room from the chunk text.
     # Short paragraphs keep the splitter off NLTK's sentence tokenizer, whose data nltk 3.10
-    # refuses to read when the installer hard-links it, as uv does on Linux (nltk/nltk#4034).
+    # refuses to read when the installer hard-links it, as uv does (nltk/nltk#4034). They are
+    # written with "\n" on every platform, since `leann build` reads the bytes as they are.
     text = "\n\n".join(f"Sentence {i} is about vector search." for i in range(300))
     short_dir = tmp_path / "a"
     deep_dir = tmp_path.joinpath(*["nested_folder"] * 12)
     for docs_dir in (short_dir, deep_dir):
         docs_dir.mkdir(parents=True)
-        (docs_dir / "notes.txt").write_text(text, encoding="utf-8")
+        (docs_dir / "notes.txt").write_text(text, encoding="utf-8", newline="\n")
 
     assert chunk(deep_dir) == chunk(short_dir)
 
