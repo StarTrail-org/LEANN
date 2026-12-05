@@ -339,3 +339,9 @@ dropped and the wheel floor moved with it.
   present: what the synchronizer tracks is decided without reading file contents, so an
   unreadable file stays a tracked path and never triggers the removal — only a tracked set
   that is genuinely empty does.
+
+## 2026-12-05: Chunk sizes no longer depend on where the files are
+
+- `leann build` and `create_text_chunks()` split documents with LlamaIndex's `get_nodes_from_documents`, which subtracts the token length of each document's metadata from the chunk size so that text and metadata can be embedded together. LEANN embeds only the chunk text and keeps the metadata beside it, so the file path (twice in `leann build`, as `file_path` and `source`) took room that never held text, and more of it the deeper the folder. With `all-MiniLM-L6-v2` (chunks capped at 179 tokens), the same 12 files gave 268 chunks of at most 136 tokens under a short folder and 397 chunks of at most 101 tokens six folders deeper; with `--doc-chunk-size 64`, the deeper build failed with "Metadata length (86) is longer than chunk size (64)".
+- Both now split the document text alone (`split_text`), so a chunk holds up to the configured size wherever the files are: 180 chunks for those 12 files under any folder. On `leann-core`'s own sources a build gives 1,257 chunks instead of 1,850, and 2 of them exceed MiniLM's 256 tokens (0.01% of the text). On BEIR SciFact (MiniLM, 300 queries) the longer chunks give 16,300 chunks instead of 27,633 and nDCG@10 0.677 instead of 0.694; `--doc-chunk-size 131` reproduces nearly all of the earlier chunks for that folder.
+- Existing indexes are unchanged; rebuild with `--force` to re-chunk.

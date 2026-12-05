@@ -369,10 +369,10 @@ def create_traditional_chunks(
         doc_metadata.setdefault("source", "")
 
         try:
-            nodes = node_parser.get_nodes_from_documents([doc])
-            if nodes:
-                for node in nodes:
-                    result.append({"text": node.get_content(), "metadata": doc_metadata})
+            # Only the text is embedded, so it gets the whole chunk size
+            # (get_nodes_from_documents would reserve room for the metadata).
+            for text in node_parser.split_text(doc.get_content()):
+                result.append({"text": text, "metadata": doc_metadata})
         except Exception as e:
             logger.error(f"Traditional chunking failed for document: {e}")
             content = doc.get_content()
