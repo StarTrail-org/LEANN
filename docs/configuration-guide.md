@@ -399,6 +399,51 @@ leann ask my-docs --llm litellm --llm-model gpt-4o \
 - LLM processing time ∝ top_k × chunk_size
 - Total context = top_k × chunk_size tokens
 
+### Hybrid Search Weight
+
+**`vector_weight`** (Python API: `LeannSearcher.search()` and `LeannChat.ask()`)
+- `1.0` (default): vector search only
+- `0.0`: keyword search only, BM25 over the SQLite FTS5 full-text index that LEANN keeps beside the passages; a passage matches if it contains any query term
+- In between: hybrid search. Both searches run, each one's scores are scaled to [0, 1], and a passage scores `vector_weight` times its vector score plus `1 - vector_weight` times its keyword score
+
+```python
+results = searcher.search("TypeError in parse_config", top_k=10, vector_weight=0.5)
+```
+
+**How the two lists are combined**
+- Each search returns its best `max(top_k, min(50, complexity))` passages: 50 with the default `complexity` of 64, more if `top_k` is larger, fewer if `complexity` or the index is smaller
+- Vector scores are scaled from 0 for the last of those passages to 1 for the first, so inner products and L2 distances (where lower is better) are treated alike
+- BM25 scores are divided by the best one
+- A passage that one search did not return gets 0 from it; `SearchResult.score` is the weighted sum, between 0 and 1
+
+**Measured ranking quality**: nDCG@10 (between 0 and 1, higher is better) through `LeannSearcher.search()` with `sentence-transformers/all-MiniLM-L6-v2`, an HNSW index with the default graph and search parameters, and `top_k=10`
+
+| Set (passages; queries) | `1.0` (vector) | `0.7` | `0.5` | `0.3` | `0.0` (keyword) |
+|---|---|---|---|---|---|
+| SciFact (5,183; 300) | 0.645 | 0.685 | 0.707 | 0.709 | 0.668 |
+| NFCorpus (3,633; 323) | 0.314 | 0.335 | 0.342 | 0.340 | 0.307 |
+| ArguAna (8,674; 400) | 0.522 | 0.547 | 0.559 | 0.579 | 0.517 |
+| SciDocs (25,657; 1,000) | 0.216 | 0.216 | 0.206 | 0.190 | 0.151 |
+| FiQA-2018 (57,638; 648) | 0.366 | 0.391 | 0.369 | 0.334 | 0.234 |
+| StackOverflow QA (19,931; 400) | 0.850 | 0.871 | 0.860 | 0.815 | 0.694 |
+| CQADupStack unix (47,382; 1,072) | 0.413 | 0.426 | 0.385 | 0.353 | 0.283 |
+| CQADupStack wordpress (48,605; 541) | 0.331 | 0.350 | 0.343 | 0.333 | 0.271 |
+| CQADupStack mathematica (16,705; 804) | 0.293 | 0.304 | 0.291 | 0.273 | 0.209 |
+| LEANN's sources, bare names (8,899; 500) | 0.676 | 0.856 | 0.958 | 0.973 | 0.966 |
+| LEANN's sources, "how does ... work" (8,899; 500) | 0.695 | 0.779 | 0.817 | 0.419 | 0.035 |
+| networkx, bare names (30,230; 500) | 0.593 | 0.790 | 0.929 | 0.972 | 0.964 |
+| networkx, "how does ... work" (30,230; 500) | 0.585 | 0.720 | 0.785 | 0.672 | 0.103 |
+
+- The first nine rows are public test sets with human relevance judgements: eight from BEIR (three of them CQADupStack forums) and CoIR's StackOverflow QA, whose questions and answers mix prose with code. ArguAna and StackOverflow QA were run on a fixed random sample of 400 queries
+- The last four rows are identifier queries over two Python code bases (LEANN's own sources and networkx 3.7), chunked as `leann build` chunks them by default. Each query is one of 500 function or class names that occur in one to five passages, asked bare (every passage that contains the name is relevant) or as "how does <name> work" (the passage with its definition is relevant)
+
+**Choosing a weight**
+- `0.7` ranked above vector search alone on eight of the nine public sets and on all four identifier rows, and level with it on SciDocs
+- `0.5` gives keyword matches more say: it ranked highest on the names asked as questions, and below vector search alone on SciDocs, CQADupStack unix and mathematica
+- For a bare identifier, keyword search is the stronger of the two: `0.3` ranked highest, and `0.7` well below keyword search alone
+- A weight that leans toward the weaker search pulls the result toward it: on LEANN's "how does ... work" row, where keyword search alone scores 0.035, `0.3` scores 0.419 against 0.695 for vector search alone
+- The default stays `1.0`; compare on your own queries before switching
+
 ### Thinking Budget for Reasoning Models
 
 **`--thinking-budget`** (reasoning effort level)

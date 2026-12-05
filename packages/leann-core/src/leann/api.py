@@ -79,6 +79,11 @@ def _load_embeddings_pickle(path: str) -> tuple[Any, np.ndarray]:
 PASSAGE_ID_SCHEME_SEQUENTIAL = "sequential"
 PASSAGE_ID_SCHEME_CONTENT_HASH = "content-hash"
 
+# Hybrid search fuses the best _HYBRID_POOL passages of each list: never fewer than top_k, and
+# never more than the search's complexity (the candidate list the vector search keeps) or the
+# number of passages. 50 fits under the default complexity of 64.
+_HYBRID_POOL = 50
+
 _CJK_CHARACTERS = "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af"
 _CJK_RUN = re.compile(f"[{_CJK_CHARACTERS}]+")
 
@@ -1450,7 +1455,10 @@ class LeannSearcher:
                 Example: {"chapter": {"<=": 5}, "tags": {"in": ["fiction", "drama"]}}
             vector_weight: Weight of vector search in hybrid scoring (0.0-1.0).
                 1.0 = pure vector search (default), 0.0 = pure BM25 keyword search,
-                anything in between linearly fuses the two.
+                anything in between linearly fuses the two over each list's best
+                max(top_k, min(50, complexity)) passages, after scaling each list's scores
+                to [0, 1] (vector scores between the worst and the best candidate, BM25 scores
+                by the best), so a hybrid result's score is in [0, 1].
             **kwargs: Backend-specific parameters. Accepts a deprecated `gemma=` alias
                 for `vector_weight`; passing it emits a DeprecationWarning.
 
@@ -1493,6 +1501,8 @@ class LeannSearcher:
                 f"  ⚠️  Requested top_k ({original_top_k}) exceeds total documents ({total_docs})"
             )
             logger.warning(f"  ✅ Auto-adjusted top_k to {top_k} to match available documents")
+        hybrid = 0.0 < vector_weight < 1.0
+        candidates = max(top_k, min(_HYBRID_POOL, complexity, total_docs)) if hybrid else top_k
 
         # Initialize so it's in scope for the query-log path even when only BM25 runs.
         query_embedding: Optional[np.ndarray] = None
@@ -1577,27 +1587,41 @@ class LeannSearcher:
 
             results = self.backend_impl.search(
                 query_embedding,
-                top_k,
+                candidates,
                 **backend_search_kwargs,
             )
 
         # Handle hybrid search
-        if 0.0 < vector_weight < 1.0:
+        if hybrid:
             logger.info(f"  🌟 Hybrid search enabled with vector_weight={vector_weight}")
             bm25_weight = 1.0 - vector_weight
-            bm25_results = self._bm25_search(query, top_k)
+            bm25_results = self._bm25_search(query, candidates)
+            # Both lists arrive best first, on unrelated scales, so each is scaled to [0, 1]
+            # before weighting: the vector scores (similarities or distances) between the last
+            # candidate (0) and the first (1); the BM25 scores by the first, as FTS5 scores every
+            # match above 0. A passage missing from a list gets 0 from it.
             hybrid_scores: dict[str, float] = {}
-            # Add vector search scores (weighted by vector_weight)
             if "labels" in results and "distances" in results:
-                for doc_id, score in zip(results["labels"][0], results["distances"][0]):
-                    hybrid_scores[doc_id] = vector_weight * score
-            # Add BM25 scores (weighted by bm25_weight)
+                # A FAISS backend fills the end of a list shorter than asked with the label -1 and
+                # a sentinel distance (IVF once removals have emptied the lists it probes).
+                vector_hits = [
+                    (doc_id, float(score))
+                    for doc_id, score in zip(results["labels"][0], results["distances"][0])
+                    if doc_id != "-1"
+                ]
+                if vector_hits:
+                    last = vector_hits[-1][1]
+                    span = vector_hits[0][1] - last
+                    for doc_id, score in vector_hits:
+                        scaled = (score - last) / span if span else 1.0
+                        hybrid_scores[doc_id] = vector_weight * scaled
             for bm25_result in bm25_results:
                 doc_id = bm25_result.id
+                scaled = bm25_result.score / bm25_results[0].score
                 if doc_id in hybrid_scores:
-                    hybrid_scores[doc_id] += bm25_weight * bm25_result.score
+                    hybrid_scores[doc_id] += bm25_weight * scaled
                 else:
-                    hybrid_scores[doc_id] = bm25_weight * bm25_result.score
+                    hybrid_scores[doc_id] = bm25_weight * scaled
 
             sorted_hybrid = sorted(hybrid_scores.items(), key=lambda x: x[1], reverse=True)[:top_k]
             results["labels"] = [[doc_id for doc_id, _ in sorted_hybrid]]
