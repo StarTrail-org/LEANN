@@ -1021,6 +1021,14 @@ def compute_embeddings_openai(
             max_batch_size,
         )
 
+    # AssetFeed's embeddings endpoint accepts at most 64 inputs per request.
+    if "api.assetfeed.com" in (resolved_base_url or ""):
+        max_batch_size = min(max_batch_size, 64)
+        logger.info(
+            "Detected AssetFeed OpenAI-compatible base_url; capping embedding batch_size to %d.",
+            max_batch_size,
+        )
+
     # if avg len is less than 1000, use the max batch size
 
     try:
