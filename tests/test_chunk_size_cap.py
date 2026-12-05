@@ -64,7 +64,9 @@ def _chunks_from_create_text_chunks(docs_dir):
 def test_chunks_do_not_depend_on_the_folder_path(tmp_path, chunk):
     # The file's path is metadata: it is stored beside each chunk but never embedded,
     # so it must not take room from the chunk text.
-    text = " ".join(f"Sentence {i} is about vector search." for i in range(300))
+    # Short paragraphs keep the splitter off NLTK's sentence tokenizer, whose data nltk 3.10
+    # refuses to read when the installer hard-links it, as uv does on Linux (nltk/nltk#4034).
+    text = "\n\n".join(f"Sentence {i} is about vector search." for i in range(300))
     short_dir = tmp_path / "a"
     deep_dir = tmp_path.joinpath(*["nested_folder"] * 12)
     for docs_dir in (short_dir, deep_dir):
