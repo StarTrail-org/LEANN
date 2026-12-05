@@ -339,3 +339,17 @@ dropped and the wheel floor moved with it.
   present: what the synchronizer tracks is decided without reading file contents, so an
   unreadable file stays a tracked path and never triggers the removal — only a tracked set
   that is genuinely empty does.
+
+## 2026-12-04: Two-level search on the HNSW backend
+
+- `leann build --pq-bytes N` (`pq_bytes` in the Python API) stores an N-byte PQ code per passage
+  next to an HNSW recompute index, and the searcher loads it, so `prune_ratio` and
+  `pruning_strategy` now skip recomputing the least promising neighbors (paper section 4.1).
+  Without PQ codes, a non-zero `prune_ratio` is an error instead of a silent no-op.
+- The last byte of each code completes the norm of the passage's PQ reconstruction, so the codes
+  rank by inner product for unnormalized embeddings such as contriever's. `update_index` encodes
+  added passages with the codebook of the build.
+- On LEANN's DPR evaluation data (2,101,532 passages, `facebook/contriever-msmarco`, 1,000 NQ
+  queries, default HNSW graph), `--pq-bytes 32 --pruning-strategy local --prune-ratio 0.8
+  --complexity 128` recomputed 998 passages per query for recall@10 0.963 against exact search,
+  where `--complexity 64` alone recomputed 2,282 for 0.953.
