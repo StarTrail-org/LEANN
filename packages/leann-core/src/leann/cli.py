@@ -431,7 +431,7 @@ Examples:
             "--force",
             "-f",
             action="store_true",
-            help="Force full rebuild of existing index (without this, build does incremental update: add new files only)",
+            help="Force full rebuild of existing index (without this, build updates the index incrementally)",
         )
         build_parser.add_argument(
             "--graph-degree",
@@ -455,7 +455,7 @@ Examples:
             "--compact",
             action=argparse.BooleanOptionalAction,
             default=False,
-            help="Use compact (CSR) graph storage. Compact indices are read-only and cannot be updated incrementally. Default: false (allows incremental updates while still pruning embeddings for 97%% compression).",
+            help="Use compact (CSR) graph storage. Default: false.",
         )
         build_parser.add_argument(
             "--recompute",
@@ -2188,21 +2188,6 @@ Examples:
             fs.commit()
 
     @staticmethod
-    def _assign_chunk_ids(chunks: list[dict]) -> None:
-        """Assign stable IDs to chunks based on their file path and position."""
-        from collections import defaultdict
-
-        by_path: dict[str, list] = defaultdict(list)
-        for c in chunks:
-            p = c.get("metadata", {}).get("file_path") or c.get("metadata", {}).get("source") or ""
-            by_path[_normalize_path(p)].append(c)
-        for path_key, path_chunks in by_path.items():
-            for idx, c in enumerate(path_chunks):
-                sid = hashlib.sha256(f"{path_key}:{idx}".encode()).hexdigest()[:16]
-                c.setdefault("metadata", {})["id"] = sid
-                c["id"] = sid
-
-    @staticmethod
     def _assign_unique_chunk_ids(chunks: list[dict]) -> None:
         """Assign unique IDs for incremental (avoids collision when path lookup misses some old ids)."""
         for c in chunks:
@@ -2268,32 +2253,10 @@ Examples:
             passage_id_scheme=scheme,
         )
 
-    def _incremental_add_only(
-        self,
-        index_path: str,
-        all_texts: list[dict],
-        args,
-        new_paths: set[str],
-    ) -> bool:
-        """Add-only incremental update (works for HNSW and IVF)."""
-        new_chunks = self._chunks_for_paths(all_texts, new_paths)
-        if not new_chunks:
-            return False
-        self._assign_chunk_ids(new_chunks)
-        builder = self._make_incremental_builder(args)
-        for chunk in new_chunks:
-            builder.add_text(chunk["text"], metadata=chunk["metadata"])
-        print(
-            f"Incremental update: adding {len(new_chunks)} chunks from {len(new_paths)} new file(s)..."
-        )
-        builder.update_index(index_path)
-        print(f"Index updated at {index_path}")
-        return True
-
-    def _incremental_ivf_remove_only(
+    def _incremental_remove_only(
         self, index_path: str, index_dir: Path, removed_paths: set[str], args
     ) -> bool:
-        """IVF remove-only fast path: remove chunk IDs without loading or chunking documents."""
+        """Remove-only fast path: remove chunk IDs without loading or chunking documents."""
         passages_file = index_dir / "documents.leann.passages.jsonl"
         if not passages_file.exists():
             return False
@@ -2314,7 +2277,7 @@ Examples:
         if not ids_to_remove:
             return False
         print(
-            f"Incremental IVF update (-{len(removed_paths)} removed): removing {len(ids_to_remove)} old chunks..."
+            f"Incremental update (-{len(removed_paths)} removed): removing {len(ids_to_remove)} old chunks..."
         )
         builder = self._make_incremental_builder(args)
         builder.update_index(index_path, remove_passage_ids=ids_to_remove)
@@ -2330,7 +2293,7 @@ Examples:
                 keys.append(candidate)
         return keys
 
-    def _incremental_ivf_update(
+    def _incremental_update(
         self,
         index_path: str,
         index_dir: Path,
@@ -2340,8 +2303,8 @@ Examples:
         removed_paths: set[str],
         modified_paths: set[str],
         sync_roots: list[str],
-    ) -> bool:
-        """IVF incremental update: remove old chunks for modified/removed files, add new chunks."""
+    ) -> None:
+        """Incremental update: remove old chunks for modified/removed files, add new chunks."""
         passages_file = index_dir / "documents.leann.passages.jsonl"
         offset_file = index_dir / "documents.leann.passages.idx"
         live_ids: set[str] | None = None
@@ -2375,7 +2338,8 @@ Examples:
         self._assign_unique_chunk_ids(new_chunks)
 
         if not ids_to_remove and not new_chunks:
-            return False
+            print("The index holds no chunks of the changed files, and they have none to add.")
+            return
 
         builder = self._make_incremental_builder(args)
         for chunk in new_chunks:
@@ -2393,37 +2357,21 @@ Examples:
             file_parts.append(f"~{len(modified_paths)} modified")
         if removed_paths:
             file_parts.append(f"-{len(removed_paths)} removed")
-        print(f"Incremental IVF update ({', '.join(file_parts)}): {', '.join(parts)}...")
+        print(f"Incremental update ({', '.join(file_parts)}): {', '.join(parts)}...")
 
         builder.update_index(
             index_path, remove_passage_ids=ids_to_remove if ids_to_remove else None
         )
         print(f"Index updated at {index_path}")
-        return True
 
     @staticmethod
-    def _log_rebuild_reason(
-        meta: dict, args, new_paths: set, removed_paths: set, modified_paths: set
-    ) -> None:
+    def _log_rebuild_reason(meta: dict, args) -> None:
         """Print a human-readable explanation of why incremental update is not possible."""
-        if removed_paths or modified_paths:
-            reasons = []
-            if removed_paths:
-                reasons.append(f"{len(removed_paths)} file(s) removed")
-            if modified_paths:
-                reasons.append(f"{len(modified_paths)} file(s) modified")
-            print(
-                f"Incremental update not possible ({', '.join(reasons)}); falling back to full rebuild."
-            )
-            return
-
         blockers = []
         if meta.get("backend_name") not in ("hnsw", "ivf"):
             blockers.append(
                 f"backend '{meta.get('backend_name')}' does not support incremental updates"
             )
-        if meta.get("is_compact", meta.get("backend_kwargs", {}).get("is_compact", True)):
-            blockers.append("index is compact (read-only); rebuild with --no-compact to enable")
         if meta.get("embedding_model") != args.embedding_model:
             blockers.append(
                 f"embedding model changed ('{meta.get('embedding_model')}' -> '{args.embedding_model}')"
@@ -2436,12 +2384,6 @@ Examples:
             print(
                 f"Incremental update not possible: {'; '.join(blockers)}. Falling back to full rebuild."
             )
-        else:
-            changes = []
-            if new_paths:
-                changes.append(f"+{len(new_paths)} added")
-            summary = ", ".join(changes) if changes else "unknown reason"
-            print(f"Full rebuild starting ({summary})...")
 
     def _write_sync_config(
         self,
@@ -2502,6 +2444,15 @@ Examples:
         """Load directory + explicit file paths for chunk ID lookup."""
         directories, files, _, _ = self._load_sync_scope(index_dir)
         return directories + files
+
+    def _corpus_was_deleted(self, synchronizers: list, index_dir: Path, args) -> bool:
+        """Whether every file of the index's corpus was deleted (see the full rebuild)."""
+        return bool(
+            synchronizers
+            and _existing_index_artifacts(index_dir)
+            and all(fs.tree is not None and not fs.tracked_paths() for fs in synchronizers)
+            and self._build_scope_matches_recorded(index_dir, args)
+        )
 
     def _build_scope_matches_recorded(self, index_dir: Path, args) -> bool:
         """Whether this run's filter scope is the corpus definition recorded for the index.
@@ -2750,9 +2701,6 @@ Examples:
                     meta = json.load(f)
 
                 backend_name = meta.get("backend_name")
-                is_compact = meta.get(
-                    "is_compact", meta.get("backend_kwargs", {}).get("is_compact", True)
-                )
 
                 # Normalize model names for comparison — e.g. "all-MiniLM-L6-v2"
                 # should match "sentence-transformers/all-MiniLM-L6-v2"
@@ -2765,20 +2713,21 @@ Examples:
                     and meta.get("embedding_mode") == args.embedding_mode
                 )
 
-                # IVF supports remove+add, so it can handle modified and removed files incrementally
-                can_ivf_update = backend_name == "ivf" and not is_compact and same_embedding
-                # HNSW only supports add (no remove), so it needs add-only changes
-                can_add_only = (
-                    not removed_paths
-                    and not modified_paths
-                    and backend_name in ("hnsw", "ivf")
-                    and not is_compact
+                # Both backends remove and add, so they handle added, modified and removed
+                # files; a corpus whose every file was deleted is dropped by the full rebuild.
+                can_update = (
+                    backend_name in ("hnsw", "ivf")
                     and same_embedding
+                    and not (
+                        removed_paths
+                        and not (new_paths or modified_paths)
+                        and self._corpus_was_deleted(synchronizers, index_dir, args)
+                    )
                 )
 
                 # Remove-only fast path: no load/chunk, just remove IDs from index
-                if can_ivf_update and removed_paths and not new_paths and not modified_paths:
-                    result = self._incremental_ivf_remove_only(
+                if can_update and removed_paths and not new_paths and not modified_paths:
+                    result = self._incremental_remove_only(
                         index_path, index_dir, removed_paths, args
                     )
                     if result:
@@ -2811,13 +2760,15 @@ Examples:
                     args=args,
                 )
                 # Proceed even when all_texts is empty (e.g. files were only deleted): old chunks
-                # still have to go, through the IVF update or the full rebuild below.
+                # still have to go, through the update or the full rebuild below.
                 if not all_texts and not (modified_paths or removed_paths):
                     print("No documents found")
                     return
 
-                if can_ivf_update and (new_paths or modified_paths or removed_paths):
-                    result = self._incremental_ivf_update(
+                if can_update:
+                    # An update that cannot be applied raises; this path returns before the
+                    # full rebuild below, which reloads the whole corpus first.
+                    self._incremental_update(
                         index_path,
                         index_dir,
                         all_texts,
@@ -2827,32 +2778,17 @@ Examples:
                         modified_paths,
                         scope_roots,
                     )
-                    if result:
-                        self._commit_synchronizers(synchronizers)
-                        self._write_sync_config_for_docs(index_dir, docs_paths, args, build_config)
-                        self.register_project_dir()
-                        return
+                    self._commit_synchronizers(synchronizers)
+                    self._write_sync_config_for_docs(index_dir, docs_paths, args, build_config)
+                    self.register_project_dir()
+                    return
 
-                elif can_add_only and new_paths:
-                    result = self._incremental_add_only(
-                        index_path,
-                        all_texts,
-                        args,
-                        new_paths,
-                    )
-                    if result:
-                        self._commit_synchronizers(synchronizers)
-                        self._write_sync_config_for_docs(index_dir, docs_paths, args, build_config)
-                        self.register_project_dir()
-                        return
-
-                else:
-                    self._log_rebuild_reason(meta, args, new_paths, removed_paths, modified_paths)
-                    # Force full reload — the partial all_texts from incremental
-                    # path only contains changed files, not the full corpus.
-                    all_texts = self.load_documents(
-                        docs_paths, args.file_types, include_hidden=args.include_hidden, args=args
-                    )
+                self._log_rebuild_reason(meta, args)
+                # Force full reload — the partial all_texts from incremental
+                # path only contains changed files, not the full corpus.
+                all_texts = self.load_documents(
+                    docs_paths, args.file_types, include_hidden=args.include_hidden, args=args
+                )
 
         # Full rebuild: load documents if not already loaded (first build or force)
         try:
@@ -2879,12 +2815,7 @@ Examples:
             # matches nothing empties it while every indexed file is still on disk, so the
             # scope must also be the one the index was built from (see
             # _build_scope_matches_recorded).
-            if (
-                synchronizers
-                and _existing_index_artifacts(index_dir)
-                and all(fs.tree is not None and not fs.tracked_paths() for fs in synchronizers)
-                and self._build_scope_matches_recorded(index_dir, args)
-            ):
+            if self._corpus_was_deleted(synchronizers, index_dir, args):
                 import shutil
 
                 # Remove the same directory `leann remove` deletes, then recreate it so
@@ -3215,6 +3146,15 @@ Examples:
             if not p.exists():
                 print(f"Cannot migrate: required artifact missing at {p}.")
                 return
+        # Passages that updates removed or added since the graph was built are not in line
+        # with ids.txt until the graph is rebuilt.
+        side_file = index_dir / f"{index_base}.side.npz"
+        if side_file.exists():
+            print(
+                f"Cannot migrate '{index_name}' while {side_file.name} holds updates that its "
+                f"graph does not have; rebuild it first (`leann build {index_name} --force`)."
+            )
+            return
 
         # Stream the passages to plan the rewrite and surface collision count
         # before committing to anything irreversible.

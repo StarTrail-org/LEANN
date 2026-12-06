@@ -92,16 +92,17 @@ Example applications demonstrating RAG on various data sources:
 
 ## Key Design Patterns
 
-### Incremental Update (IVF backend)
+### Incremental Update
 
 The IVF backend supports in-place updates and deletes without rebuilding the entire index:
 - `add_vectors(index_path, embeddings, passage_ids)`: Append new vectors to an existing index.
 - `remove_ids(index_path, passage_ids)`: Remove vectors by passage ID using FAISS DirectMap.Hashtable.
 - `LeannBuilder.update_index()`: High-level API that orchestrates remove-then-add for changed files, compacts `passages.jsonl`, and updates the offset map.
 
+The HNSW backend (compact or not) never changes its graph in place. `update_index()` keeps a removed passage in the graph as a node that searches route through but never return, and keeps a new passage beside the graph, scored exactly at search time; both vectors are stored in `<name>.leann.side.npz`. When removed and new passages together pass `LEANN_HNSW_REBUILD_SHARE` of the graph's nodes (see `docs/configuration-guide.md`), the update rebuilds the graph from the passage store. `<name>.leann.rebuilding` exists only while the rebuilt graph is swapped in: a searcher refuses to open the index while it is there, and the next `update_index()` finishes the rebuild.
+
 `leann build` is idempotent — re-running it on an existing index automatically performs an incremental update instead of a full rebuild. It detects new, modified, and removed files and applies the minimal set of changes:
-- **IVF**: Supports add, remove, and modify incrementally (remove old chunks then re-insert).
-- **HNSW** (non-compact): Supports add-only incremental updates; modified/removed files trigger a full rebuild.
+- **IVF** and **HNSW**: Support add, remove, and modify incrementally (remove old chunks then re-insert).
 - Use `--force` / `-f` to force a full rebuild regardless.
 
 ### Index Structure

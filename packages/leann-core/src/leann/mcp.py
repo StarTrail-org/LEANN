@@ -125,7 +125,7 @@ TOOLS = [
                 "backend_name": {
                     "type": "string",
                     "enum": ["hnsw", "ivf"],
-                    "description": "Index backend. 'ivf' supports incremental updates (recommended). 'hnsw' is faster for search but limited incremental support. Defaults to the backend of the existing index, and to 'ivf' for a new one.",
+                    "description": "Index backend. Both update incrementally; 'hnsw' is faster for search. Defaults to the backend of the existing index, and to 'ivf' for a new one.",
                 },
                 "force": {
                     "type": "boolean",

@@ -18,7 +18,6 @@ non-compact HNSW path, where that decision is reached through the same code.
 import hashlib
 import json
 import pickle
-import sys
 from unittest.mock import patch
 
 import leann.api as api
@@ -152,13 +151,6 @@ def test_a_content_hash_id_is_still_the_id_of_that_content(tmp_path, monkeypatch
     assert _text_of(index, _hash("a")) == "a"
 
 
-@pytest.mark.skipif(
-    sys.platform in ("darwin", "win32"),
-    reason="On macOS and Windows runners the native ``index.add()`` call that ``update_index()`` "
-    "makes aborts inside the FAISS bindings, taking the whole pytest session with it; the "
-    "passage-ID decision under test happens before that call. On Windows the abort is "
-    "intermittent, so it failed unrelated pull requests at random while others passed.",
-)
 def test_a_non_compact_hnsw_index_appends_without_ids_too(tmp_path):
     """The rejection happens in ``update_index`` before any backend runs, so HNSW hits it as well."""
     index = tmp_path / "docs.leann"
@@ -178,11 +170,6 @@ def _texts_by_label(index, ntotal: int) -> list[str]:
     ]
 
 
-@pytest.mark.skipif(
-    sys.platform in ("darwin", "win32"),
-    reason="On macOS and Windows runners the native ``index.add()`` call that ``update_index()`` "
-    "makes aborts inside the FAISS bindings, taking the whole pytest session with it.",
-)
 def test_hnsw_append_after_a_skipped_empty_chunk_keeps_every_passage(tmp_path):
     """``build_index()`` numbers chunks before it drops empty ones, so IDs can outrun the graph.
 

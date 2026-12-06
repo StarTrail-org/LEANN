@@ -307,6 +307,8 @@ leann build my-docs \
 --backend-name hnsw --graph-degree 32 --build-complexity 64
 ```
 
+**Updates**: re-running `leann build` (or calling `LeannBuilder.update_index()`) removes and adds passages without rebuilding the graph. A removed passage stays in the graph as a node that searches pass through but never return; an added passage is kept beside the graph and compared exactly with every query. Once removed and added passages together exceed a share of the graph's nodes, the update rebuilds the graph from the stored passages. Set that share with `LEANN_HNSW_REBUILD_SHARE` (default `0.05`, the example threshold of the LEANN paper's soft deletion, appendix B.3). An index that recomputes its embeddings (the default) embeds each removed passage once, and its rebuild embeds every passage again; an index built with `--no-recompute` takes these vectors from its own storage.
+
 ### DiskANN
 **Best for**: Large datasets, especially when you want `recompute=True`.
 
