@@ -541,6 +541,8 @@ rsync -Pavz leann-gpu:~/.leann/indexes/my-index ./.leann/indexes/
 
 If you need lower latency and have more storage/memory, disable recomputation. This stores full embeddings and avoids recomputing at search time.
 
+With recomputation on, an HNSW embedding server (the search daemon, or the server of one incremental `leann build`) keeps the passage embeddings it has recomputed while it runs, so later searches recompute only the passages they have not met before. It keeps at most `LEANN_HNSW_EMBEDDING_CACHE_MB` MiB of vectors (default 128, least recently used dropped first; `0` keeps none), in memory only; the variable is read when a server starts.
+
 ```bash
 # Build without recomputation (HNSW requires non-compact in this mode)
 leann build my-index --no-recompute --no-compact
