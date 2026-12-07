@@ -4,6 +4,7 @@ Packaged within leann-core so installed wheels can import it reliably.
 """
 
 import logging
+import re
 from pathlib import Path
 from typing import Any, Optional
 
@@ -205,6 +206,55 @@ def _parse_ast_chunk_output(chunk: Any) -> tuple[str | None, dict[str, Any]]:
     return (str(chunk), {})
 
 
+def _add_missing_text(
+    code: str, chunks: list[tuple[str | None, dict[str, Any]]], max_chunk_size: int
+) -> list[tuple[str | None, dict[str, Any]]]:
+    """Add the source text that no chunk holds, in chunks of at most max_chunk_size characters.
+
+    astchunk pads each node to its tree-sitter row and byte column, so row k of a chunk is
+    source row start_line_no + k, byte for byte wherever the chunk is not whitespace.
+    """
+    # Some astchunk metadata templates (such as "none") give no start_line_no to place chunks by.
+    if any("start_line_no" not in metadata for _, metadata in chunks):
+        return chunks
+    source = code.encode("utf-8").split(b"\n")
+    rows = [bytearray(row) for row in source]
+    if code.startswith("\ufeff"):
+        rows[0][:3] = b"   "  # a byte-order mark is not text; tree-sitter's tree starts after it
+    # Blank out every byte a chunk holds; what is left is the missing text, in its columns.
+    for text, metadata in chunks:
+        for k, line in enumerate((text or "").encode("utf-8").split(b"\n")):
+            row = rows[metadata["start_line_no"] + k]
+            for held in re.finditer(rb"\S+", line):
+                row[held.start() : held.end()] = b" " * len(held[0])
+
+    # Consecutive rows of missing text become chunks; a longer row is cut inside the row.
+    added: list[tuple[str | None, dict[str, Any]]] = []
+    size = 0  # non-whitespace characters in added[-1]
+    in_run = False
+    for r, row in enumerate(rows):
+        if not row.strip():
+            # Blank rows stay inside an added chunk; a row of code the chunks hold ends it.
+            in_run = in_run and not source[r].strip()
+            continue
+        text = row.decode("utf-8")
+        cols = [m.start() for m in re.finditer(r"\S", text, re.ASCII)]
+        for i in range(0, len(cols), max_chunk_size):
+            piece_cols = cols[i : i + max_chunk_size]
+            start, end = piece_cols[0], piece_cols[-1] + 1
+            piece = " " * len(text[:start].encode("utf-8")) + text[start:end]
+            if in_run and i == 0 and size + len(piece_cols) <= max_chunk_size:
+                last_text, last_metadata = added[-1]
+                gap = "\n" * (r - last_metadata["end_line_no"])
+                added[-1] = (f"{last_text}{gap}{piece}", {**last_metadata, "end_line_no": r})
+                size += len(piece_cols)
+            else:
+                added.append((piece, {"start_line_no": r, "end_line_no": r}))
+                size = len(piece_cols)
+            in_run = True
+    return sorted(chunks + added, key=lambda chunk: chunk[1]["start_line_no"])
+
+
 def create_ast_chunks(
     documents,
     max_chunk_size: int = 512,
@@ -272,9 +322,12 @@ def create_ast_chunks(
                 continue
 
             chunks = chunk_builder.chunkify(code_content)
-            for chunk in chunks:
-                chunk_text, astchunk_metadata = _parse_ast_chunk_output(chunk)
-
+            # astchunk never places a node larger than max_chunk_size, only its children, so the
+            # text of a long docstring, comment or string is in no chunk: add it.
+            chunks = _add_missing_text(
+                code_content, [_parse_ast_chunk_output(chunk) for chunk in chunks], max_chunk_size
+            )
+            for chunk_text, astchunk_metadata in chunks:
                 if chunk_text and chunk_text.strip():
                     # Extract document-level metadata
                     doc_metadata = {
