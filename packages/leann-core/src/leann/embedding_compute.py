@@ -1535,12 +1535,21 @@ def compute_embeddings_gemini(
         batch_texts = texts[i : i + max_batch_size]
 
         try:
-            # Use the embed_content method from the new Google GenAI SDK
+            # One Content per text: gemini-embedding-2 aggregates a plain list of
+            # strings into a single embedding instead of one per input.
             response = client.models.embed_content(
                 model=model_name,
-                contents=batch_texts,
+                contents=[
+                    genai.types.Content(parts=[genai.types.Part(text=text)]) for text in batch_texts
+                ],
                 config=genai.types.EmbedContentConfig(task_type=task_type),
             )
+
+            if len(response.embeddings) != len(batch_texts):
+                raise RuntimeError(
+                    f"Gemini API returned {len(response.embeddings)} embedding(s) "
+                    f"for {len(batch_texts)} input(s)"
+                )
 
             # Extract embeddings from response
             for embedding_data in response.embeddings:
