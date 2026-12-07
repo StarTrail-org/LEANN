@@ -346,3 +346,16 @@ dropped and the wheel floor moved with it.
   which these reasoning models reject, so the answer was an API error message.
 - `OpenAIChat` now sends them `max_completion_tokens` and `temperature=1.0`, as it already
   does for the o-series. Other models are unchanged.
+
+## 2026-12-07: AST code chunks show the file's line numbers
+
+- With `--use-ast-chunking`, each line of a code chunk is prefixed with its line number, counted
+  since #245 from astchunk's `start_line_no`. That is a 0-based tree-sitter row, so every line
+  showed the number of the line above it (`0|import os` for line 1), while code chunked without
+  AST is numbered from 1. Lines are now numbered from `start_line_no + 1`.
+- A chunk whose astchunk text starts with a line break (for example a docstring body that
+  begins after its opening quotes) lost the line break to `.strip()`, which moved its lines up
+  one more. Now only trailing whitespace and the spaces astchunk pads the first line with are
+  stripped, so the line break stays.
+- Indexes built before this change keep the old numbers until they are rebuilt with
+  `leann build --force`.

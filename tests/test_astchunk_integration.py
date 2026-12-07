@@ -642,6 +642,67 @@ class TestASTContentExtraction:
         assert [c["text"] for c in chunks] == [code]
 
 
+class TestASTLineNumbers:
+    """Each line of an AST chunk is prefixed with its line number in the file."""
+
+    @staticmethod
+    def _chunk_texts(code: str, file_path: str, astchunk_output: list) -> list[str]:
+        mock_builder = Mock()
+        mock_builder.chunkify.return_value = astchunk_output
+        mock_astchunk = Mock()
+        mock_astchunk.ASTChunkBuilder = Mock(return_value=mock_builder)
+        with patch.dict("sys.modules", {"astchunk": mock_astchunk}):
+            chunks = create_text_chunks([MockDocument(code, file_path)], use_ast_chunking=True)
+        return [c["text"] for c in chunks]
+
+    def test_lines_are_numbered_from_one(self):
+        """astchunk's start_line_no is a 0-based row, so row 0 is line 1."""
+        code = "import os\n\n\nclass Shapes:\n    def area(self):\n        return 1\n"
+        # astchunk's chunks for this code with max_chunk_size=30
+        astchunk_output = [
+            {"content": "import os", "metadata": {"start_line_no": 0, "end_line_no": 0}},
+            {"content": "class Shapes:", "metadata": {"start_line_no": 3, "end_line_no": 3}},
+            {
+                "content": "    def area(self):\n        return 1",
+                "metadata": {"start_line_no": 4, "end_line_no": 5},
+            },
+        ]
+
+        texts = self._chunk_texts(code, "/test/shapes.py", astchunk_output)
+
+        assert texts == [
+            "1|import os",
+            "4|class Shapes:",
+            "5|def area(self):\n6|        return 1",
+        ]
+
+    def test_chunk_starting_with_a_line_break_keeps_its_numbers(self):
+        """A chunk whose text starts with a line break (a docstring body) is not shifted up."""
+        code = 'def greet():\n    """\n    Say hello.\n    """\n    return 1\n'
+        # astchunk's chunks for this code with max_chunk_size=11; the third starts after '"""'
+        astchunk_output = [
+            {"content": "def greet():", "metadata": {"start_line_no": 0, "end_line_no": 0}},
+            {"content": '    """', "metadata": {"start_line_no": 1, "end_line_no": 1}},
+            {
+                "content": " " * 7 + "\n    Say hello.\n    ",
+                "metadata": {"start_line_no": 1, "end_line_no": 3},
+            },
+            {
+                "content": '    """\n    return 1',
+                "metadata": {"start_line_no": 3, "end_line_no": 4},
+            },
+        ]
+
+        texts = self._chunk_texts(code, "/test/greet.py", astchunk_output)
+
+        assert texts == [
+            "1|def greet():",
+            '2|"""',
+            "2|\n3|    Say hello.",
+            '4|"""\n5|    return 1',
+        ]
+
+
 class TestASTMetadataPreservation:
     """Test metadata preservation in AST chunk dictionaries.
 

@@ -290,7 +290,11 @@ def create_ast_chunks(
                     # Merge document metadata + astchunk metadata
                     combined_metadata = {**doc_metadata, **astchunk_metadata}
 
-                    all_chunks.append({"text": chunk_text.strip(), "metadata": combined_metadata})
+                    # Keep a leading line break: start_line_no is the row of the text's first line.
+                    # Drop only the spaces astchunk pads that line with up to the chunk's column.
+                    all_chunks.append(
+                        {"text": chunk_text.rstrip().lstrip(" "), "metadata": combined_metadata}
+                    )
 
             logger.info(
                 f"Created {len(chunks)} AST chunks from {language} file: {doc.metadata.get('file_name', 'unknown')}"
@@ -485,6 +489,7 @@ def create_text_chunks(
                 for chunk in ast_chunks:
                     start_line = chunk.get("metadata", {}).get("start_line_no")
                     if start_line is not None:
+                        start_line += 1  # astchunk's start_line_no is a 0-based row
                         lines = chunk["text"].split("\n")
                         end_line = start_line + len(lines) - 1
                         w = len(str(end_line))
