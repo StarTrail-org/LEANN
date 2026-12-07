@@ -9,12 +9,10 @@ there. Every search then crashed with a segmentation fault, with or without ``--
 """
 
 import json
-import sys
 
 import leann.api as api
 import leann.embedding_compute as embedding_compute
 import numpy as np
-import pytest
 from leann.api import LeannBuilder, LeannSearcher
 
 VECTORS = {
@@ -36,30 +34,10 @@ def _builder(is_recompute: bool) -> LeannBuilder:
     )
 
 
-class _UnavailableEmbeddingServer:
-    """An index that keeps its embeddings never needs the recompute server; this one
-    cannot start, so the test needs no embedding model."""
-
-    def __init__(self, *args, **kwargs):
-        pass
-
-    def start_server(self, port, *args, **kwargs):
-        return False, port
-
-    def stop_server(self):
-        pass
-
-
-@pytest.mark.skipif(
-    sys.platform == "darwin",
-    reason="On macOS runners the native ``index.add()`` call that ``update_index()`` makes "
-    "aborts inside the FAISS bindings, taking the whole pytest session with it.",
-)
 def test_append_with_default_builder_keeps_a_no_recompute_index_searchable(tmp_path, monkeypatch):
     index = tmp_path / "docs.leann"
     monkeypatch.setattr(api, "compute_embeddings", _embed)
     monkeypatch.setattr(embedding_compute, "compute_embeddings", _embed)
-    monkeypatch.setattr(api, "EmbeddingServerManager", _UnavailableEmbeddingServer)
 
     builder = _builder(is_recompute=False)
     for text in "abc":

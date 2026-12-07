@@ -1,0 +1,764 @@
+"""HNSW indexes take removals and additions without inserting into their graph.
+
+``LeannBuilder.update_index()`` keeps a removed passage in the graph as a node that searches route
+through but never return, with the vector it stood for, and keeps an added passage beside the
+graph, scored exactly at search time (the paper's soft deletion and delayed insertion). Past
+``LEANN_HNSW_REBUILD_SHARE`` of the graph's nodes it rebuilds the graph from the passage store.
+After any update a search must return what an exact search over the live passages returns: these
+graphs hold at most 60 nodes and are searched with efSearch 64, so a search visits every node it
+can reach.
+
+Every passage text spells its own embedding (``tests/support/vector_text_hnsw_server.py``), so no
+model is needed: the builder embeds with the same parser, and recompute searches go through the
+real HNSW embedding server.
+"""
+
+import gc
+import json
+import os
+import pickle
+from pathlib import Path
+
+import leann.api as api
+import numpy as np
+import pytest
+from leann.api import LeannBuilder, LeannSearcher
+
+pytest.importorskip("leann_backend_hnsw")
+
+from leann_backend_hnsw import faiss, hnsw_backend
+from leann_backend_hnsw.hnsw_backend import HNSWBuilder, HNSWSearcher
+
+DIM = 4
+FORMS = {
+    "pruned": {"is_compact": False, "is_recompute": True},
+    "compact": {"is_compact": True, "is_recompute": True},
+    "stored": {"is_compact": False, "is_recompute": False},
+}
+NEVER = "1000"  # LEANN_HNSW_REBUILD_SHARE that no update reaches
+
+
+def _vector(text: str) -> list[float]:
+    try:
+        values = [float(v) for v in text.split(",")]
+    except ValueError:
+        return [0.0] * DIM
+    return values if len(values) == DIM else [0.0] * DIM
+
+
+def _text(vector) -> str:
+    return ",".join(f"{v:.3f}" for v in vector)
+
+
+def _corpus(n: int, seed: int, prefix: str = "p") -> dict[str, str]:
+    rng = np.random.default_rng(seed)
+    return {f"{prefix}{i}": _text(v) for i, v in enumerate(rng.uniform(-1, 1, (n, DIM)))}
+
+
+QUERIES = list(_corpus(6, seed=99).values())
+
+
+@pytest.fixture
+def embedded(monkeypatch):
+    """Model-free embeddings for the builder (each call's texts are recorded), for queries
+    embedded in process, and for the embedding server."""
+    from leann import embedding_compute, searcher_base
+    from leann.embedding_server_manager import EmbeddingServerManager
+
+    calls: list[list[str]] = []
+
+    def embed(texts, *args, **kwargs):
+        return np.array([_vector(t) for t in texts], dtype=np.float32)
+
+    def compute_embeddings(texts, *args, **kwargs):
+        calls.append(list(texts))
+        return embed(texts)
+
+    monkeypatch.setattr(api, "compute_embeddings", compute_embeddings)
+    monkeypatch.setattr(embedding_compute, "compute_embeddings", embed)
+    support = str(Path(__file__).resolve().parent / "support")
+    existing = os.environ.get("PYTHONPATH", "")
+    monkeypatch.setenv("PYTHONPATH", support + (os.pathsep + existing if existing else ""))
+    monkeypatch.setattr(
+        searcher_base,
+        "EmbeddingServerManager",
+        lambda backend_module_name: EmbeddingServerManager("vector_text_hnsw_server"),
+    )
+    monkeypatch.setenv("LEANN_HNSW_REBUILD_SHARE", NEVER)
+    return calls
+
+
+def _builder(form: str, metric: str, **kwargs) -> LeannBuilder:
+    return LeannBuilder(
+        backend_name="hnsw",
+        embedding_model="vector-text",
+        dimensions=DIM,
+        distance_metric=metric,
+        graph_degree=4,
+        num_threads=1,
+        is_compact=FORMS[form]["is_compact"],
+        is_recompute=FORMS[form]["is_recompute"],
+        **kwargs,
+    )
+
+
+def _build(index: Path, passages: dict[str, str], form: str, metric: str, **kwargs) -> None:
+    builder = _builder(form, metric, **kwargs)
+    for passage_id, text in passages.items():
+        builder.add_text(text, metadata={"id": passage_id})
+    builder.build_index(str(index))
+
+
+def _update(index, form, metric, add=None, remove=None, **kwargs) -> None:
+    builder = _builder(form, metric, **kwargs)
+    for passage_id, text in (add or {}).items():
+        builder.add_text(text, metadata={"id": passage_id})
+    builder.update_index(str(index), remove_passage_ids=remove)
+
+
+def _search(index, queries=QUERIES, top_k=5, recompute=True, **kwargs):
+    with LeannSearcher(
+        str(index), recompute_embeddings=recompute, enable_warmup=False, use_daemon=False
+    ) as searcher:
+        results = [
+            [(r.id, r.score) for r in searcher.search(q, top_k=top_k, **kwargs)] for q in queries
+        ]
+    # Release the memory-mapped graph before the next update replaces it (Windows).
+    del searcher
+    gc.collect()
+    return results
+
+
+def _exact(live: dict[str, str], query: str, metric: str, top_k: int):
+    ids = list(live)
+    vectors = np.array([_vector(live[i]) for i in ids], dtype=np.float32)
+    q = np.array(_vector(query), dtype=np.float32)
+    if metric == "cosine":
+        vectors = vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
+        q = q / np.linalg.norm(q)
+    if metric == "l2":
+        scores = np.square(vectors - q).sum(axis=1)
+        order = np.argsort(scores, kind="stable")
+    else:
+        scores = vectors @ q
+        order = np.argsort(-scores, kind="stable")
+    return [(ids[j], float(scores[j])) for j in order[:top_k]]
+
+
+def _assert_exact(results, live, metric, queries=QUERIES, top_k=5):
+    for got, query in zip(results, queries, strict=True):
+        want = _exact(live, query, metric, top_k)
+        assert [i for i, _ in got] == [i for i, _ in want]
+        assert [s for _, s in got] == pytest.approx([s for _, s in want], rel=1e-5, abs=1e-5)
+
+
+def _stored_passages(index: Path) -> dict[str, str]:
+    with open(f"{index}.passages.jsonl", encoding="utf-8") as f:
+        rows = [json.loads(line) for line in f if line.strip()]
+    with open(f"{index}.passages.idx", "rb") as f:
+        offsets = pickle.load(f)
+    assert sorted(offsets) == sorted(row["id"] for row in rows)
+    return {row["id"]: row["text"] for row in rows}
+
+
+def _side_file(index: Path) -> Path:
+    return index.with_name(f"{index.name}.side.npz")
+
+
+def _marker(index: Path) -> Path:
+    return index.with_name(f"{index.name}.rebuilding")
+
+
+def _side_counts(index: Path) -> tuple[int, int]:
+    """Removed passages still in the graph, and added passages beside it."""
+    if not _side_file(index).exists():
+        return 0, 0
+    with np.load(_side_file(index), allow_pickle=False) as side:
+        return len(side["dead_labels"]), len(side["buffer_ids"])
+
+
+def _graph_facts(passages: dict[str, str], metric: str, tmp_path: Path) -> tuple[str, list[str]]:
+    """Entry point and its neighbours on every level, read from a graph that keeps its lists in
+    the form the bindings expose; one build thread makes it the graph every form builds."""
+    twin = tmp_path / "twin" / "twin.leann"
+    vectors = np.array([_vector(t) for t in passages.values()], dtype=np.float32)
+    HNSWBuilder(
+        is_compact=False,
+        is_recompute=False,
+        distance_metric=metric,
+        dimensions=DIM,
+        graph_degree=4,
+        num_threads=1,
+    ).build(vectors, list(passages), str(twin))
+    # Keep the index object alive: `.hnsw` on a temporary SWIG proxy reads freed memory.
+    stored = faiss.read_index(str(twin.with_name("twin.index")))
+    graph = stored.hnsw
+    entry = int(graph.entry_point)
+    neighbors = faiss.rev_swig_ptr(graph.neighbors.data(), int(graph.neighbors.size()))
+    lo, hi = int(graph.offsets.at(entry)), int(graph.offsets.at(entry + 1))
+    ids = list(passages)
+    return ids[entry], sorted({ids[int(n)] for n in neighbors[lo:hi] if n >= 0} - {ids[entry]})
+
+
+def _entry_point(index: Path, form: str) -> int:
+    config = faiss.HNSWIndexConfig()
+    config.is_compact = FORMS[form]["is_compact"]
+    config.is_recompute = FORMS[form]["is_recompute"]
+    stored = faiss.read_index(str(index.with_name("docs.index")), 0, config)
+    return int(stored.hnsw.entry_point)
+
+
+@pytest.mark.parametrize("metric", ["mips", "cosine", "l2"])
+@pytest.mark.parametrize("form", list(FORMS))
+def test_searches_after_updates_match_exact_search(tmp_path, embedded, form, metric):
+    index = tmp_path / "docs.leann"
+    live = _corpus(60, seed=1)
+    _build(index, live, form, metric)
+    added = _corpus(4, seed=2, prefix="new")
+    removed = ["p3", "p17", "p40", "p41", "p58"]
+
+    embedded.clear()
+    _update(index, form, metric, add=added, remove=removed)
+    for passage_id in removed:
+        del live[passage_id]
+    live.update(added)
+
+    searches = [True, False] if form == "stored" else [True]
+    for recompute in searches:
+        _assert_exact(_search(index, recompute=recompute), live, metric)
+        # top_k past the live count returns every live passage, in exact order.
+        _assert_exact(_search(index, top_k=200, recompute=recompute), live, metric, top_k=200)
+
+    # A pruned or compact index embeds each removed passage once, before its text goes; an
+    # index that stores its vectors copies them.
+    removed_texts = [_corpus(60, seed=1)[p] for p in removed] if form != "stored" else []
+    assert sorted(t for call in embedded for t in call) == sorted(
+        list(added.values()) + removed_texts
+    )
+    assert _side_counts(index) == (5, 4)
+    assert _stored_passages(index) == live
+
+    # Removing buffered passages drops them; one more graph passage becomes a dead label.
+    _update(
+        index,
+        form,
+        metric,
+        add={"late": _text([0.5, -0.5, 0.25, 0.1])},
+        remove=["new1", "new2", "p9"],
+    )
+    for passage_id in ("new1", "new2", "p9"):
+        del live[passage_id]
+    live["late"] = _text([0.5, -0.5, 0.25, 0.1])
+    assert _side_counts(index) == (6, 3)
+    assert _stored_passages(index) == live
+    _assert_exact(_search(index), live, metric)
+
+
+@pytest.mark.parametrize("form", list(FORMS))
+def test_entry_point_and_every_neighbour_removed(tmp_path, embedded, form):
+    index = tmp_path / "docs.leann"
+    live = _corpus(60, seed=3)
+    _build(index, live, form, "mips")
+    entry, neighbours = _graph_facts(live, "mips", tmp_path)
+    assert list(live)[_entry_point(index, form)] == entry
+    near_entry = [live[entry]] + [_text(np.array(_vector(live[entry])) + d) for d in (0.05, -0.05)]
+
+    _update(index, form, "mips", remove=[entry])
+    del live[entry]
+    _assert_exact(_search(index, queries=near_entry), live, "mips", queries=near_entry)
+
+    # Every node the entry point links to is removed as well: searches start inside, and must
+    # route through, a region where no node may be returned.
+    _update(index, form, "mips", remove=neighbours)
+    for passage_id in neighbours:
+        del live[passage_id]
+    assert _side_counts(index) == (1 + len(neighbours), 0)
+    _assert_exact(_search(index, queries=near_entry), live, "mips", queries=near_entry)
+
+
+@pytest.mark.parametrize("form", list(FORMS))
+def test_rebuild_at_the_threshold_matches_a_fresh_build(tmp_path, embedded, monkeypatch, form):
+    monkeypatch.setenv("LEANN_HNSW_REBUILD_SHARE", "0.1")
+    index = tmp_path / "docs.leann"
+    live = _corpus(60, seed=4)
+    _build(index, live, form, "cosine")
+
+    # 3 of 60 nodes (5 %) stay beside the graph.
+    live["a0"] = _text([1, 0.2, 0, 0])
+    _update(index, form, "cosine", add={"a0": live["a0"]}, remove=["p1", "p2"])
+    assert _side_counts(index) == (2, 1)
+
+    # 7 of 60 (11.7 %) pass the threshold: the graph is rebuilt from the live passages.
+    added = {"a1": _text([0, 1, 0.3, 0]), "a2": _text([0.1, 0.1, 1, 0])}
+    embedded.clear()
+    _update(index, form, "cosine", add=added, remove=["p5", "p6"])
+    for passage_id in ("p1", "p2", "p5", "p6"):
+        del live[passage_id]
+    live.update(added)
+
+    embedded_texts = sorted(t for call in embedded for t in call)
+    if form == "stored":
+        # Removed and kept graph passages come from the index's own storage.
+        assert embedded_texts == sorted(added.values())
+    else:
+        # p5 and p6 once before their text goes, then the 56 graph passages that stay.
+        assert len(embedded_texts) == len(added) + 2 + 56
+    assert not _side_file(index).exists()
+    assert not _marker(index).exists()
+    assert not (tmp_path / ".docs.leann.rebuild").exists()
+    ids = (tmp_path / "docs.ids.txt").read_text(encoding="utf-8").splitlines()
+    assert sorted(ids) == sorted(live)
+    assert _stored_passages(index) == live
+    meta = json.loads((tmp_path / "docs.leann.meta.json").read_text(encoding="utf-8"))
+    assert (meta["is_compact"], meta["is_pruned"]) == (
+        FORMS[form]["is_compact"],
+        FORMS[form]["is_recompute"],
+    )
+
+    fresh = tmp_path / "fresh" / "docs.leann"
+    _build(fresh, live, form, "cosine")
+    rebuilt, fresh_results = _search(index), _search(fresh)
+    for got, want in zip(rebuilt, fresh_results, strict=True):
+        assert [i for i, _ in got] == [i for i, _ in want]
+        assert [s for _, s in got] == pytest.approx([s for _, s in want], rel=1e-5, abs=1e-5)
+    _assert_exact(rebuilt, live, "cosine")
+
+
+def test_the_threshold_is_a_share_of_graph_labels_that_must_be_passed(
+    tmp_path, embedded, monkeypatch
+):
+    monkeypatch.setenv("LEANN_HNSW_REBUILD_SHARE", "0.1")
+    index = tmp_path / "docs.leann"
+    live = _corpus(60, seed=16)
+    _build(index, live, "pruned", "mips")
+
+    # 3 removed and 3 added are 6 of the graph's 60 labels (dead ones included): 10 % is not
+    # past the threshold, though it is 6 of the 57 live passages left in the graph.
+    added = {f"a{i}": _text([0.3 * i, 1, -0.2, 0.5]) for i in range(3)}
+    _update(index, "pruned", "mips", add=added, remove=["p1", "p2", "p3"])
+    assert _side_counts(index) == (3, 3)
+
+    # The seventh passes it.
+    added["a3"] = _text([1, -0.4, 0.2, 0.1])
+    _update(index, "pruned", "mips", add={"a3": added["a3"]})
+    assert not _side_file(index).exists()
+    for passage_id in ("p1", "p2", "p3"):
+        del live[passage_id]
+    live.update(added)
+    assert _stored_passages(index) == live
+    _assert_exact(_search(index), live, "mips")
+
+
+def test_a_side_file_naming_labels_the_graph_lacks_is_refused(tmp_path, embedded):
+    index = tmp_path / "docs.leann"
+    _build(index, _corpus(20, seed=17), "pruned", "mips")
+    no_vectors = np.zeros((0, DIM), dtype=np.float32)
+    hnsw_backend.save_side_state(
+        index,
+        hnsw_backend.SideState(
+            np.array([20], dtype=np.int64),
+            np.zeros((1, DIM), dtype=np.float32),
+            np.zeros(0, dtype=str),
+            no_vectors,
+        ),
+    )
+    with pytest.raises(RuntimeError, match="does not have"):
+        LeannSearcher(str(index), enable_warmup=False, use_daemon=False)
+    with pytest.raises(RuntimeError, match="does not have"):
+        _update(index, "pruned", "mips", add={"new": _text([0.1, 0.2, 0.3, 0.4])})
+
+
+def test_a_full_build_drops_the_side_state_of_the_graph_it_replaces(tmp_path, embedded):
+    index = tmp_path / "docs.leann"
+    passages = _corpus(30, seed=18)
+    _build(index, passages, "pruned", "l2")
+    _update(index, "pruned", "l2", remove=["p3"])
+    assert _side_counts(index) == (1, 0)
+
+    # The same passages built again at the same path: label 3 is p3 again, and live.
+    _build(index, passages, "pruned", "l2")
+    assert not _side_file(index).exists()
+    assert _stored_passages(index) == passages
+    queries = [passages["p3"], *QUERIES]
+    _assert_exact(_search(index, queries=queries), passages, "l2", queries=queries)
+
+
+def test_repeated_edits_of_one_passage_keep_the_side_state_small(tmp_path, embedded):
+    index = tmp_path / "docs.leann"
+    live = _corpus(40, seed=5)
+    _build(index, live, "pruned", "mips")
+    current = "p7"
+    for edit in range(5):
+        new_id = f"p7-v{edit}"
+        text = _text([0.2 * edit, 1, -0.5, 0.3])
+        _update(index, "pruned", "mips", add={new_id: text}, remove=[current])
+        del live[current]
+        live[new_id] = text
+        current = new_id
+        # p7's node stays dead; each version replaces the previous one in the buffer.
+        assert _side_counts(index) == (1, 1)
+    assert _stored_passages(index) == live
+    _assert_exact(_search(index), live, "mips")
+
+
+@pytest.mark.parametrize("scheme", ["sequential", "content-hash"])
+def test_remove_readd_remove_keeps_ids_apart(tmp_path, embedded, scheme):
+    index = tmp_path / "docs.leann"
+    texts = list(_corpus(30, seed=6).values())
+    options = {"passage_id_scheme": scheme}
+    builder = _builder("pruned", "mips", **options)
+    for text in texts:
+        builder.add_text(text)
+    builder.build_index(str(index))
+    live = _stored_passages(index)
+    target_id = next(i for i, t in live.items() if t == texts[4])
+
+    def readd():
+        builder = _builder("pruned", "mips", **options)
+        builder.add_text(texts[4])
+        builder.update_index(str(index))
+        return next(i for i, t in _stored_passages(index).items() if t == texts[4])
+
+    _update(index, "pruned", "mips", remove=[target_id], **options)
+    del live[target_id]
+    readded_id = readd()
+    if scheme == "content-hash":
+        # The content's ID again: the dead node keeps it, the buffer holds the passage.
+        assert readded_id == target_id
+    else:
+        # Never an ID that a line of ids.txt holds, dead or alive.
+        assert readded_id == str(len(texts))
+    live[readded_id] = texts[4]
+    assert _side_counts(index) == (1, 1)
+    results = _search(index, queries=[texts[4], *QUERIES])
+    assert [i for i, _ in results[0]].count(readded_id) == 1
+    _assert_exact(results, live, "mips", queries=[texts[4], *QUERIES])
+
+    _update(index, "pruned", "mips", remove=[readded_id], **options)
+    del live[readded_id]
+    assert _side_counts(index) == (1, 0)
+    assert texts[4] not in _stored_passages(index).values()
+    _assert_exact(_search(index, queries=[texts[4]]), live, "mips", queries=[texts[4]])
+
+
+def _grep(index: Path, text: str) -> list[tuple[str, str]]:
+    with LeannSearcher(str(index), enable_warmup=False, use_daemon=False) as searcher:
+        results = [(r.id, r.metadata["version"]) for r in searcher.search(text, use_grep=True)]
+    del searcher
+    gc.collect()
+    return results
+
+
+@pytest.mark.parametrize("scheme", ["sequential", "content-hash"])
+def test_grep_search_reads_no_removed_or_replaced_line(tmp_path, embedded, scheme):
+    """Grep search reads every line of the passage file, so an update must leave no line that
+    the offset map does not point to."""
+    index = tmp_path / "docs.leann"
+    options = {"passage_id_scheme": scheme}
+
+    def update(add, remove=None):
+        builder = _builder("pruned", "mips", **options)
+        for text, version in add:
+            builder.add_text(text, metadata={"version": version})
+        builder.update_index(str(index), remove_passage_ids=remove)
+
+    builder = _builder("pruned", "mips", **options)
+    for text in _corpus(30, seed=13).values():
+        builder.add_text(text, metadata={"version": "built"})
+    builder.build_index(str(index))
+    first = _text([0.3, -0.6, 0.9, 0.1])
+    update([(first, "added")])
+    first_id = next(i for i, t in _stored_passages(index).items() if t == first)
+
+    if scheme == "content-hash":
+        # Removed and added again in one update: the passage keeps its content's ID.
+        update([(first, "re-added")], remove=[first_id])
+        assert _grep(index, first) == [(first_id, "re-added")]
+    else:
+        second = _text([-0.4, 0.2, 0.5, 0.8])
+        update([(second, "replacement")], remove=[first_id])
+        assert _grep(index, first) == []
+        assert [version for _, version in _grep(index, second)] == ["replacement"]
+    _stored_passages(index)  # one line per offset
+
+
+def test_an_update_stopped_after_its_append_keeps_each_passage_its_text(tmp_path, embedded):
+    """Until the side state is committed a search sees the old index, so an ID the update
+    assigns must not be one whose text the passage store still serves."""
+    index = tmp_path / "docs.leann"
+    texts = list(_corpus(30, seed=15).values())
+    builder = _builder("pruned", "mips")
+    for text in texts:
+        builder.add_text(text)
+    builder.build_index(str(index))
+    first, second = _text([0.3, -0.6, 0.9, 0.1]), _text([-0.4, 0.2, 0.5, 0.8])
+    builder = _builder("pruned", "mips")
+    builder.add_text(first)
+    builder.update_index(str(index))
+
+    real_append = LeannBuilder._append_passages
+
+    def append_then_stop(*args):
+        real_append(*args)
+        raise RuntimeError("stopped after the append")
+
+    builder = _builder("pruned", "mips")
+    builder.add_text(second)
+    with pytest.MonkeyPatch.context() as stop:
+        stop.setattr(LeannBuilder, "_append_passages", staticmethod(append_then_stop))
+        with pytest.raises(RuntimeError, match="stopped"):
+            builder.update_index(str(index), remove_passage_ids=[str(len(texts))])
+
+    with LeannSearcher(str(index), enable_warmup=False, use_daemon=False) as searcher:
+        found = searcher.search(first, top_k=1)[0]
+    del searcher
+    gc.collect()
+    assert (found.id, found.text) == (str(len(texts)), first)
+
+
+def test_migrate_ids_refuses_an_index_with_updates_beside_its_graph(
+    tmp_path, embedded, monkeypatch, capsys
+):
+    from types import SimpleNamespace
+
+    from leann.cli import LeannCLI
+
+    monkeypatch.chdir(tmp_path)
+    index = tmp_path / ".leann" / "indexes" / "docs" / "documents.leann"
+    _build(index, _corpus(20, seed=14), "pruned", "mips")
+    _update(index, "pruned", "mips", add={"new": _text([0.1, 0.9, 0.2, 0.3])}, remove=["p4"])
+    files = sorted(index.parent.iterdir())
+    before = {path: path.read_bytes() for path in files}
+
+    LeannCLI().migrate_ids(SimpleNamespace(index_name="docs", dry_run=False, yes=True))
+
+    # ids.txt lists graph labels, which no longer follow the lines of passages.jsonl.
+    assert "Cannot migrate 'docs'" in capsys.readouterr().out
+    assert {path: path.read_bytes() for path in sorted(index.parent.iterdir())} == before
+
+
+def test_metadata_filters_widen_over_removed_and_added_passages(tmp_path, embedded):
+    index = tmp_path / "docs.leann"
+    passages = _corpus(50, seed=7)
+    builder = _builder("pruned", "mips")
+    for n, (passage_id, text) in enumerate(passages.items()):
+        builder.add_text(text, metadata={"id": passage_id, "group": "b" if n % 10 == 0 else "a"})
+    builder.build_index(str(index))
+    added = {"b-new": _text([-0.9, -0.8, 0.1, 0.0])}
+    builder = _builder("pruned", "mips")
+    builder.add_text(added["b-new"], metadata={"id": "b-new", "group": "b"})
+    builder.update_index(str(index), remove_passage_ids=["p10", "p20"])
+
+    live_b = {pid: t for n, (pid, t) in enumerate(passages.items()) if n % 10 == 0}
+    del live_b["p10"], live_b["p20"]
+    live_b.update(added)
+    results = _search(index, top_k=3, metadata_filters={"group": {"==": "b"}})
+    _assert_exact(results, live_b, "mips", top_k=3)
+
+
+@pytest.mark.parametrize("metric", ["mips", "cosine", "l2"])
+def test_several_queries_in_one_call(tmp_path, embedded, metric):
+    index = tmp_path / "docs.leann"
+    live = _corpus(50, seed=8)
+    _build(index, live, "stored", metric)
+    added = _corpus(3, seed=9, prefix="new")
+    _update(index, "stored", metric, add=added, remove=["p0", "p11", "p12"])
+    for passage_id in ("p0", "p11", "p12"):
+        del live[passage_id]
+    live.update(added)
+
+    searcher = HNSWSearcher(str(index), enable_warmup=False, use_daemon=False)
+    queries = np.array([_vector(q) for q in QUERIES], dtype=np.float32)
+    result = searcher.search(queries, top_k=5, recompute_embeddings=False)
+    del searcher
+    gc.collect()
+    got = [
+        list(zip(labels, scores.tolist()))
+        for labels, scores in zip(result["labels"], result["distances"])
+    ]
+    _assert_exact(got, live, metric)
+
+
+@pytest.mark.parametrize(
+    "crash_after", ["append", "commit", "bm25", "compaction", "metadata", "graph swap"]
+)
+def test_an_update_stopped_after_each_step(tmp_path, embedded, monkeypatch, crash_after):
+    """What a search sees after the update stops at each step, and what the next update does."""
+    index = tmp_path / "docs.leann"
+    old = _corpus(40, seed=10)
+    _build(index, old, "pruned", "mips")
+    added = {"new0": _text([0.9, 0.9, -0.2, 0.1]), "new1": _text([-0.3, 0.8, 0.8, 0.0])}
+    removed = ["p2", "p30"]
+    new = {k: v for k, v in old.items() if k not in removed} | added
+
+    class CrashError(Exception):
+        pass
+
+    crash = pytest.MonkeyPatch()
+
+    def after(owner, name):
+        real = getattr(owner, name)
+
+        def stop(*args, **kwargs):
+            real(*args, **kwargs)
+            raise CrashError(name)
+
+        crash.setattr(owner, name, staticmethod(stop) if owner is LeannBuilder else stop)
+
+    if crash_after == "append":
+        after(LeannBuilder, "_append_passages")
+    elif crash_after == "commit":
+        after(hnsw_backend, "save_side_state")
+    elif crash_after == "bm25":
+        after(LeannBuilder, "_update_bm25")
+    elif crash_after == "compaction":
+        after(LeannBuilder, "_compact_passages")
+    else:
+        # The two last steps happen only when the update rebuilds the graph.
+        crash.setenv("LEANN_HNSW_REBUILD_SHARE", "0.05")
+        real_swap = hnsw_backend.swap_in_graph
+
+        def swap(index_path, staging_dir):
+            if crash_after == "metadata":
+                raise CrashError("before the swap")
+
+            class StopAfterGraph:
+                replaced = 0
+
+                def __getattr__(self, name):
+                    return getattr(os, name)
+
+                def replace(self, src, dst):
+                    if self.replaced:
+                        raise CrashError("after the graph was replaced")
+                    self.replaced += 1
+                    os.replace(src, dst)
+
+            crash.setattr(hnsw_backend, "os", StopAfterGraph())
+            try:
+                real_swap(index_path, staging_dir)
+            finally:
+                crash.setattr(hnsw_backend, "os", os)
+
+        crash.setattr(hnsw_backend, "swap_in_graph", swap)
+
+    try:
+        with pytest.raises(CrashError):
+            _update(index, "pruned", "mips", add=added, remove=removed)
+    finally:
+        crash.undo()
+
+    if crash_after == "append":
+        # Nothing committed: the old index, with the appended passages unreferenced.
+        _assert_exact(_search(index), old, "mips")
+        _update(index, "pruned", "mips", add=added, remove=removed)
+    elif crash_after == "graph swap":
+        with pytest.raises(RuntimeError, match="leann build"):
+            LeannSearcher(str(index), enable_warmup=False, use_daemon=False)
+        # With nothing to change, the next update rebuilds the graph from the passage store.
+        _builder("pruned", "mips").update_index(str(index))
+        assert not _marker(index).exists()
+        assert not _side_file(index).exists()
+    else:
+        # Committed: searches see the update; the next update finishes what was left.
+        _assert_exact(_search(index), new, "mips")
+        if crash_after in ("commit", "bm25"):
+            assert old["p2"] in _stored_passages(index).values()  # compaction not yet run
+        _update(index, "pruned", "mips", add={"later": _text([0, 0, 1, 1])})
+        new["later"] = _text([0, 0, 1, 1])
+    assert _stored_passages(index) == new
+    _assert_exact(_search(index), new, "mips")
+
+
+def test_server_answers_removed_nodes_from_their_stored_vectors(tmp_path, embedded):
+    from leann.embedding_server_manager import EmbeddingServerManager
+    from leann.searcher_base import ReusableZMQConnection
+
+    index = tmp_path / "docs.leann"
+    passages = _corpus(20, seed=11)
+    _build(index, passages, "pruned", "l2")
+    # Removed out of label order, and beside a side state that already holds dead labels.
+    _update(index, "pruned", "l2", remove=["p9", "p5"])
+    _update(index, "pruned", "l2", remove=["p2"])
+    for passage_id in ("p2", "p5", "p9"):
+        assert passages[passage_id] not in _stored_passages(index).values()
+
+    manager = EmbeddingServerManager("vector_text_hnsw_server")
+    started, port = manager.start_server(
+        port=5557,
+        model_name="vector-text",
+        passages_file=str(tmp_path / "docs.leann.meta.json"),
+        distance_metric="l2",
+        use_daemon=False,
+        enable_warmup=False,
+    )
+    assert started
+    connection = ReusableZMQConnection()
+    try:
+        connection.connect(port)
+        query = [0.1, 0.2, 0.3, 0.4]
+        distances = connection.send_recv([[2, 5, 9, 6], query])[0]
+        dims, flat = connection.send_recv([[9, 2]])
+    finally:
+        connection.close()
+        manager.stop_server()
+    vectors = {i: np.array(_vector(passages[f"p{i}"])) for i in (2, 5, 6, 9)}
+    expected = [np.square(vectors[i] - query).sum() for i in (2, 5, 9, 6)]
+    assert distances == pytest.approx(expected, rel=1e-5)
+    assert dims == [2, DIM]
+    assert flat == pytest.approx(vectors[9].tolist() + vectors[2].tolist(), rel=1e-5)
+
+
+def test_cli_updates_a_modified_a_removed_and_an_added_file(tmp_path, embedded, monkeypatch):
+    import asyncio
+
+    from leann.cli import LeannCLI
+
+    monkeypatch.chdir(tmp_path)
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    files = _corpus(12, seed=12, prefix="f")
+    for name, text in files.items():
+        (docs / f"{name}.txt").write_text(text, encoding="utf-8")
+
+    def load_documents(paths, _file_types, include_hidden=False, args=None):
+        found = []
+        for path in map(Path, paths):
+            for file in sorted(path.glob("*.txt")) if path.is_dir() else [path]:
+                if file.exists():
+                    found.append(
+                        {
+                            "text": file.read_text(encoding="utf-8"),
+                            "metadata": {"file_path": str(file.resolve())},
+                        }
+                    )
+        return found
+
+    cli = LeannCLI()
+    monkeypatch.setattr(cli, "load_documents", load_documents)
+    monkeypatch.setattr(cli, "register_project_dir", lambda: None)
+    build = ["build", "docs", "--docs", str(docs), "--backend-name", "hnsw"]
+    asyncio.run(cli.build_index(cli.create_parser().parse_args(build)))
+
+    (docs / "f1.txt").write_text(_text([0.7, -0.7, 0.1, 0.0]), encoding="utf-8")
+    (docs / "f2.txt").unlink()
+    (docs / "f99.txt").write_text(_text([-0.2, 0.4, 0.9, 0.5]), encoding="utf-8")
+    asyncio.run(cli.build_index(cli.create_parser().parse_args(build)))
+
+    index = Path(cli.get_index_path("docs"))
+    assert _side_counts(index) == (2, 2)  # f1's and f2's old chunks; f1's and f99's new ones
+    current = {p.stem: p.read_text(encoding="utf-8") for p in docs.glob("*.txt")}
+    texts = sorted(_stored_passages(index).values())
+    assert texts == sorted(current.values())
+    results = _search(index)
+    text_of = _stored_passages(index)
+    for got, query in zip(results, QUERIES):
+        want = _exact(current, query, "mips", 5)
+        assert [text_of[i] for i, _ in got] == [current[name] for name, _ in want]
+
+    # Deleting every file still drops the index through the full rebuild (#491).
+    for file in docs.glob("*.txt"):
+        file.unlink()
+    asyncio.run(cli.build_index(cli.create_parser().parse_args(build)))
+    assert not Path(f"{index}.meta.json").exists()
+    assert not _side_file(index).exists()

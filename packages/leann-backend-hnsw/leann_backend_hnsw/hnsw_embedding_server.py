@@ -17,7 +17,7 @@ import numpy as np
 import zmq
 from leann.embedding_server_endpoint import bind_zmq_embedding_socket
 
-from .hnsw_backend import normalize_l2
+from .hnsw_backend import load_side_state, normalize_l2
 
 # Set up logging based on environment variable
 LOG_LEVEL = os.getenv("LEANN_LOG_LEVEL", "WARNING").upper()
@@ -161,6 +161,11 @@ def create_hnsw_embedding_server(
             pass
         return str(nid)
 
+    # A removed passage keeps its graph label until the graph is rebuilt, and its text is
+    # gone; the update stored the vector the label stood for.
+    side_state = load_side_state(passages_file[: -len(".meta.json")], embedding_dim)
+    dead_rows = {label: row for row, label in enumerate(side_state.dead_labels.tolist())}
+
     def _compute_passage_embeddings(texts: list[str]) -> np.ndarray:
         embeddings = compute_embeddings(
             texts,
@@ -173,6 +178,41 @@ def create_hnsw_embedding_server(
             # must be normalized too, or inner products favor long vectors over close ones.
             embeddings = normalize_l2(embeddings)
         return embeddings
+
+    def _node_embeddings(node_ids: list[Any]) -> tuple[list[int], np.ndarray]:
+        """Embeddings of the nodes that resolve, and their positions in ``node_ids``: a removed
+        passage's stored vector, every other passage recomputed from its text."""
+        texts: list[str] = []
+        text_positions: list[int] = []
+        dead_positions: list[int] = []
+        for idx, nid in enumerate(node_ids):
+            if nid in dead_rows:
+                dead_positions.append(idx)
+                continue
+            try:
+                passage_id = _map_node_id(nid)
+                passage_data = passages.get_passage(passage_id)
+                txt = passage_data.get("text", "")
+                if isinstance(txt, str) and len(txt) > 0:
+                    texts.append(txt)
+                    text_positions.append(idx)
+                else:
+                    logger.error(f"Empty text for passage ID {passage_id}")
+            except KeyError:
+                logger.error(f"Passage ID {nid} not found")
+            except Exception as exc:
+                logger.error(f"Exception looking up passage ID {nid}: {exc}")
+
+        parts = []
+        if dead_positions:
+            parts.append(side_state.dead_vectors[[dead_rows[node_ids[i]] for i in dead_positions]])
+        if texts:
+            parts.append(_compute_passage_embeddings(texts))
+            logger.info(f"Computed embeddings for {len(texts)} texts")
+        if not parts:
+            return [], np.zeros((0, embedding_dim), dtype=np.float32)
+        embeddings = np.concatenate(parts).astype(np.float32, copy=False)
+        return dead_positions + text_positions, embeddings
 
     def zmq_server_thread_with_shutdown(shutdown_event):
         """ZMQ server thread that respects shutdown signal.
@@ -240,32 +280,12 @@ def create_hnsw_embedding_server(
             logger.debug(f"    Node IDs: {node_ids}")
             logger.debug(f"    Query vector dim: {len(query_vector)}")
 
-            texts: list[str] = []
-            found_indices: list[int] = []
-            for idx, nid in enumerate(node_ids):
-                try:
-                    passage_id = _map_node_id(nid)
-                    passage_data = passages.get_passage(passage_id)
-                    txt = passage_data.get("text", "")
-                    if isinstance(txt, str) and len(txt) > 0:
-                        texts.append(txt)
-                        found_indices.append(idx)
-                    else:
-                        logger.error(f"Empty text for passage ID {passage_id}")
-                except KeyError:
-                    logger.error(f"Passage ID {nid} not found")
-                except Exception as exc:
-                    logger.error(f"Exception looking up passage ID {nid}: {exc}")
-
             large_distance = 1e9
             response_distances = [large_distance] * len(node_ids)
 
-            if texts:
-                try:
-                    embeddings = _compute_passage_embeddings(texts)
-                    logger.info(
-                        f"Computed embeddings for {len(texts)} texts, shape: {embeddings.shape}"
-                    )
+            try:
+                found_indices, embeddings = _node_embeddings(node_ids)
+                if found_indices:
                     if distance_metric == "l2":
                         partial = np.sum(
                             np.square(embeddings - query_vector.reshape(1, -1)), axis=1
@@ -275,8 +295,8 @@ def create_hnsw_embedding_server(
 
                     for pos, dval in zip(found_indices, partial.flatten().tolist()):
                         response_distances[pos] = float(dval)
-                except Exception as exc:
-                    logger.error(f"Distance computation error, using sentinels: {exc}")
+            except Exception as exc:
+                logger.error(f"Distance computation error, using sentinels: {exc}")
 
             rep_socket.send(msgpack.packb([response_distances], use_single_float=True))
             e2e_end = time.time()
@@ -304,48 +324,24 @@ def create_hnsw_embedding_server(
                 dims = [len(node_ids), embedding_dim]
                 flat_data = [0.0] * (dims[0] * dims[1])
 
-            texts: list[str] = []
-            found_indices: list[int] = []
-            for idx, nid in enumerate(node_ids):
-                try:
-                    passage_id = _map_node_id(nid)
-                    passage_data = passages.get_passage(passage_id)
-                    txt = passage_data.get("text", "")
-                    if isinstance(txt, str) and len(txt) > 0:
-                        texts.append(txt)
-                        found_indices.append(idx)
-                    else:
-                        logger.error(f"Empty text for passage ID {passage_id}")
-                except KeyError:
-                    logger.error(f"Passage with ID {nid} not found")
-                except Exception as exc:
-                    logger.error(f"Exception looking up passage ID {nid}: {exc}")
-
-            if texts:
-                try:
-                    embeddings = _compute_passage_embeddings(texts)
-                    logger.info(
-                        f"Computed embeddings for {len(texts)} texts, shape: {embeddings.shape}"
+            try:
+                found_indices, embeddings = _node_embeddings(node_ids)
+                if np.isnan(embeddings).any() or np.isinf(embeddings).any():
+                    logger.error(
+                        f"NaN or Inf detected in embeddings! Requested IDs: {node_ids[:5]}..."
                     )
-
-                    if np.isnan(embeddings).any() or np.isinf(embeddings).any():
-                        logger.error(
-                            f"NaN or Inf detected in embeddings! Requested IDs: {node_ids[:5]}..."
-                        )
-                        dims = [0, embedding_dim]
-                        flat_data = []
-                    else:
-                        emb_f32 = np.ascontiguousarray(embeddings, dtype=np.float32)
-                        flat = emb_f32.flatten().tolist()
-                        for j, pos in enumerate(found_indices):
-                            start = pos * embedding_dim
-                            end = start + embedding_dim
-                            if end <= len(flat_data):
-                                flat_data[start:end] = flat[
-                                    j * embedding_dim : (j + 1) * embedding_dim
-                                ]
-                except Exception as exc:
-                    logger.error(f"Embedding computation error, returning zeros: {exc}")
+                    dims = [0, embedding_dim]
+                    flat_data = []
+                else:
+                    emb_f32 = np.ascontiguousarray(embeddings, dtype=np.float32)
+                    flat = emb_f32.flatten().tolist()
+                    for j, pos in enumerate(found_indices):
+                        start = pos * embedding_dim
+                        end = start + embedding_dim
+                        if end <= len(flat_data):
+                            flat_data[start:end] = flat[j * embedding_dim : (j + 1) * embedding_dim]
+            except Exception as exc:
+                logger.error(f"Embedding computation error, returning zeros: {exc}")
 
             response_payload = [dims, flat_data]
             rep_socket.send(msgpack.packb(response_payload, use_single_float=True))

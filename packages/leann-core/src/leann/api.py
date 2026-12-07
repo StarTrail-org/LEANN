@@ -21,7 +21,6 @@ from leann.interactive_utils import create_api_session
 from leann.interface import LeannBackendSearcherInterface
 
 from .chat import get_llm
-from .embedding_server_manager import EmbeddingServerManager
 from .index_offsets import load_offset_map
 from .interface import LeannBackendFactoryInterface
 from .metadata_filter import MetadataFilterEngine
@@ -474,6 +473,69 @@ class Fts5BM25Index(BM25Index):
         if self._conn is not None:
             self._conn.close()
             self._conn = None
+
+
+def _hnsw_build_kwargs(meta: dict[str, Any], is_pruned: bool) -> dict[str, Any]:
+    """HNSWBuilder options of an existing index, so that a rebuilt graph keeps its form."""
+    backend_kwargs = meta.get("backend_kwargs", {})
+    return {
+        **backend_kwargs,
+        "dimensions": meta.get("dimensions"),
+        "is_compact": meta.get("is_compact", backend_kwargs.get("is_compact", True)),
+        "is_recompute": is_pruned,
+    }
+
+
+@dataclass
+class _HNSWGraph:
+    """An HNSW index's graph, label map and side state, as an update reads them."""
+
+    index: Any
+    label_ids: list[str]
+    side: Any  # leann_backend_hnsw.hnsw_backend.SideState
+    is_pruned: bool
+
+    @classmethod
+    def read(cls, path: Path, meta: dict[str, Any], is_pruned: bool) -> "_HNSWGraph":
+        from leann_backend_hnsw import faiss
+        from leann_backend_hnsw.hnsw_backend import load_side_state
+
+        config = faiss.HNSWIndexConfig()
+        config.is_compact = bool(_hnsw_build_kwargs(meta, is_pruned)["is_compact"])
+        config.is_recompute = is_pruned
+        # Read into memory rather than map the file, which the update may replace.
+        index = faiss.read_index(str(path.with_name(f"{path.stem}.index")), 0, config)
+        idmap_file = path.with_name(f"{path.stem}.ids.txt")
+        known_ids = (
+            idmap_file.read_text(encoding="utf-8").splitlines() if idmap_file.exists() else []
+        )
+        label_ids = [
+            known_ids[label] if label < len(known_ids) else str(label)
+            for label in range(index.ntotal)
+        ]
+        side = load_side_state(path, index.d, index.ntotal)
+        return cls(index, label_ids, side, is_pruned)
+
+    def live_labels(self) -> dict[str, list[int]]:
+        """The graph labels of each passage that the graph still holds."""
+        dead = set(self.side.dead_labels.tolist())
+        labels: dict[str, list[int]] = {}
+        for label, passage_id in enumerate(self.label_ids):
+            if label not in dead:
+                labels.setdefault(passage_id, []).append(label)
+        return labels
+
+    def live_ids(self) -> set[str]:
+        return set(self.live_labels()) | set(self.side.buffer_ids.tolist())
+
+    def stored_vectors(self, labels: list[int]) -> np.ndarray:
+        """Vectors of an index that stores them (``is_recompute=False``); nothing is embedded."""
+        from leann_backend_hnsw import faiss
+
+        vectors = np.empty((len(labels), self.index.d), dtype=np.float32)
+        for row, label in enumerate(labels):
+            self.index.reconstruct(label, faiss.swig_ptr(vectors[row]))
+        return vectors
 
 
 class LeannBuilder:
@@ -936,6 +998,31 @@ class LeannBuilder:
             pickle.dump(offset_map, f)
 
     @staticmethod
+    def _append_passages(
+        passages_file: Path,
+        offset_file: Path,
+        offset_map: dict[str, int],
+        chunks: list[dict[str, Any]],
+    ) -> None:
+        """Append chunks to passages.jsonl and write the offset map with their offsets."""
+        with open(passages_file, "a", encoding="utf-8") as f:
+            for chunk in chunks:
+                offset = f.tell()
+                json.dump(
+                    {
+                        "id": chunk["id"],
+                        "text": chunk["text"],
+                        "metadata": chunk.get("metadata", {}),
+                    },
+                    f,
+                    ensure_ascii=False,
+                )
+                f.write("\n")
+                offset_map[chunk["id"]] = offset
+        with open(offset_file, "wb") as f:
+            pickle.dump(offset_map, f)
+
+    @staticmethod
     def _update_bm25(
         meta: dict[str, Any],
         index_dir: Path,
@@ -956,13 +1043,20 @@ class LeannBuilder:
             bm25.close()
 
     def update_index(self, index_path: str, remove_passage_ids: Optional[list[str]] = None) -> None:
-        """Append new passages and vectors to an existing index (HNSW or IVF).
-        For IVF, optional remove_passage_ids removes those ids first (e.g. from file-change API).
+        """Remove ``remove_passage_ids`` from an existing index (HNSW or IVF), then add the new chunks.
+
+        IVF removes and adds vectors in place. HNSW keeps its graph as built: a removed passage
+        stays in the graph as a node that searches route through but never return, and a new
+        passage is kept beside the graph and scored exactly at search time (the paper's soft
+        deletion and delayed insertion). When removed and new passages together pass
+        ``LEANN_HNSW_REBUILD_SHARE`` (default 0.05) of the graph's nodes, the update rebuilds
+        the graph from the passage store.
         """
-        if not self.chunks and not remove_passage_ids:
+        path = Path(index_path)
+        # With nothing to change, an HNSW update still finishes an interrupted rebuild.
+        if not self.chunks and not remove_passage_ids and not self._hnsw_rebuild_pending(path):
             raise ValueError("No new chunks or passage ids to remove provided for update.")
 
-        path = Path(index_path)
         index_dir = path.parent
         index_name = path.name
         index_prefix = path.stem
@@ -983,6 +1077,10 @@ class LeannBuilder:
         if backend_name != self.backend_name:
             raise ValueError(
                 f"Index was built with backend '{backend_name}', cannot update with '{self.backend_name}'."
+            )
+        if backend_name not in ("hnsw", "ivf"):
+            raise ValueError(
+                f"update_index() supports the hnsw and ivf backends, not '{backend_name}'."
             )
 
         offset_map = load_offset_map(offset_file)
@@ -1014,7 +1112,7 @@ class LeannBuilder:
             # Compact passages.jsonl: rewrite keeping only entries in offset_map
             self._compact_passages(passages_file, offset_file, offset_map)
 
-        if not self.chunks:
+        if not self.chunks and backend_name == "ivf":
             meta["total_passages"] = len(offset_map)
             with open(meta_path, "w", encoding="utf-8") as f:
                 json.dump(meta, f, indent=2)
@@ -1023,13 +1121,6 @@ class LeannBuilder:
             return
 
         meta_backend_kwargs = meta.get("backend_kwargs", {})
-        if backend_name == "hnsw":
-            index_is_compact = meta.get("is_compact", meta_backend_kwargs.get("is_compact", True))
-            if index_is_compact:
-                raise ValueError(
-                    "Compact HNSW indices do not support in-place updates. Rebuild required."
-                )
-
         distance_metric = meta_backend_kwargs.get(
             "distance_metric", self.backend_kwargs.get("distance_metric", "mips")
         ).lower()
@@ -1040,6 +1131,19 @@ class LeannBuilder:
         needs_recompute = bool(
             meta.get("is_pruned", meta_backend_kwargs.get("is_recompute", False))
         )
+
+        graph: Optional[_HNSWGraph] = None
+        if backend_name == "hnsw":
+            if self._hnsw_rebuild_pending(path):
+                self._rebuild_hnsw_graph(path, meta, offset_map, distance_metric, needs_recompute)
+            graph = _HNSWGraph.read(path, meta, needs_recompute)
+            # A passage is in the index if the graph or the buffer holds it. An ID the update
+            # assigns is none that ids.txt holds (a removed passage keeps its line there) or that
+            # the passage store holds (searches read that text until the update commits).
+            existing_ids = graph.live_ids() - set(remove_passage_ids or ())
+            taken_ids = set(offset_map) | set(graph.label_ids)
+        else:
+            taken_ids = existing_ids
 
         valid_chunks: list[dict[str, Any]] = []
         for chunk in self.chunks:
@@ -1060,7 +1164,7 @@ class LeannBuilder:
                 chunk["id"] = None
             valid_chunks.append(chunk)
 
-        if not valid_chunks:
+        if not valid_chunks and backend_name == "ivf":
             # Remove-only or file emptied: we may have already removed ids, just update meta
             meta["total_passages"] = len(offset_map)
             with open(meta_path, "w", encoding="utf-8") as f:
@@ -1073,34 +1177,29 @@ class LeannBuilder:
         for chunk in valid_chunks:
             if chunk["id"] is not None:
                 continue
-            while str(next_id) in existing_ids:
+            while str(next_id) in taken_ids:
                 next_id += 1
             chunk["id"] = str(next_id)
-            existing_ids.add(chunk["id"])
+            taken_ids.add(chunk["id"])
             next_id += 1
 
-        texts_to_embed = [chunk["text"] for chunk in valid_chunks]
-        embeddings = compute_embeddings(
-            texts_to_embed,
-            self.embedding_model,
-            self.embedding_mode,
-            use_server=False,
-            is_build=True,
-            provider_options=self.embedding_options,
+        embeddings = self._embed_for_update(
+            [chunk["text"] for chunk in valid_chunks], meta, distance_metric
         )
 
-        embedding_dim = embeddings.shape[1]
-        expected_dim = meta.get("dimensions")
-        if expected_dim is not None and expected_dim != embedding_dim:
-            raise ValueError(
-                f"Dimension mismatch during update: existing index uses {expected_dim}, got {embedding_dim}."
+        if graph is not None:
+            self._update_hnsw_index(
+                path,
+                meta,
+                offset_map,
+                graph,
+                valid_chunks,
+                embeddings,
+                remove_passage_ids or [],
+                distance_metric,
             )
-
-        embeddings = np.ascontiguousarray(embeddings, dtype=np.float32)
-        if distance_metric == "cosine":
-            norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
-            norms[norms == 0] = 1
-            embeddings = embeddings / norms
+            self.chunks.clear()
+            return
 
         # IVF: add_vectors then append passages/offset (no ZMQ/server)
         if backend_name == "ivf":
@@ -1120,22 +1219,7 @@ class LeannBuilder:
             rollback_passages_size = passages_file.stat().st_size if passages_file.exists() else 0
             offset_map_backup = offset_map.copy()
             try:
-                with open(passages_file, "a", encoding="utf-8") as f:
-                    for chunk in valid_chunks:
-                        off = f.tell()
-                        json.dump(
-                            {
-                                "id": chunk["id"],
-                                "text": chunk["text"],
-                                "metadata": chunk.get("metadata", {}),
-                            },
-                            f,
-                            ensure_ascii=False,
-                        )
-                        f.write("\n")
-                        offset_map[chunk["id"]] = off
-                with open(offset_file, "wb") as f:
-                    pickle.dump(offset_map, f)
+                self._append_passages(passages_file, offset_file, offset_map, valid_chunks)
                 meta["total_passages"] = len(offset_map)
                 with open(meta_path, "w", encoding="utf-8") as f:
                     json.dump(meta, f, indent=2)
@@ -1157,172 +1241,197 @@ class LeannBuilder:
             self.chunks.clear()
             return
 
-        # HNSW path below
-        from leann_backend_hnsw import faiss
+    def _hnsw_rebuild_pending(self, path: Path) -> bool:
+        """Whether an HNSW update stopped while it swapped in a rebuilt graph."""
+        if self.backend_name != "hnsw":
+            return False
+        from leann_backend_hnsw.hnsw_backend import rebuild_marker_path
 
-        index = faiss.read_index(str(index_file))
-        if hasattr(index, "is_recompute"):
-            index.is_recompute = needs_recompute
-            print(f"index.is_recompute: {index.is_recompute}")
-        if getattr(index, "storage", None) is None:
-            if index.metric_type == faiss.METRIC_INNER_PRODUCT:
-                storage_index = faiss.IndexFlatIP(index.d)
-            else:
-                storage_index = faiss.IndexFlatL2(index.d)
-            index.storage = storage_index
-            index.own_fields = True
-            # Faiss expects storage.ntotal to reflect the existing graph's
-            # population (even if the vectors themselves were pruned from disk
-            # for recompute mode).  When we attach a fresh IndexFlat here its
-            # ntotal starts at zero, which later causes IndexHNSW::add to
-            # believe new "preset" levels were provided and trips the
-            # `n0 + n == levels.size()` assertion.  Seed the temporary storage
-            # with the current ntotal so Faiss maintains the proper offset for
-            # incoming vectors.
-            try:
-                storage_index.ntotal = index.ntotal
-            except AttributeError:
-                # Older Faiss builds may not expose ntotal as a writable
-                # attribute; in that case we fall back to the default behaviour.
-                pass
-        if index.d != embedding_dim:
+        return rebuild_marker_path(path).exists()
+
+    def _embed_for_update(
+        self, texts: list[str], meta: dict[str, Any], distance_metric: str
+    ) -> np.ndarray:
+        """Embed passages as the index stores them (L2-normalized for cosine)."""
+        expected_dim = meta.get("dimensions")
+        if not texts:
+            return np.zeros((0, expected_dim or 0), dtype=np.float32)
+        embeddings = compute_embeddings(
+            texts,
+            self.embedding_model,
+            self.embedding_mode,
+            use_server=False,
+            is_build=True,
+            provider_options=self.embedding_options,
+        )
+
+        embedding_dim = embeddings.shape[1]
+        if expected_dim is not None and expected_dim != embedding_dim:
             raise ValueError(
-                f"Existing index dimension ({index.d}) does not match new embeddings ({embedding_dim})."
+                f"Dimension mismatch during update: existing index uses {expected_dim}, got {embedding_dim}."
             )
 
-        passage_meta_mode = meta.get("embedding_mode", self.embedding_mode)
-        passage_provider_options = meta.get("embedding_options", self.embedding_options)
+        embeddings = np.ascontiguousarray(embeddings, dtype=np.float32)
+        if distance_metric == "cosine":
+            norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
+            norms[norms == 0] = 1
+            embeddings = embeddings / norms
+        return embeddings
 
-        # New vectors get graph labels ntotal, ntotal + 1, ... The searcher and the embedding
-        # server map a label to its passage ID through ids.txt and use str(label) past its
-        # end. build_index() numbers chunks before it drops empty ones, so str(label) can
-        # already be another passage's ID. Give each new vector a free ID and record the
-        # label -> ID map for every label in ids.txt.
-        idmap_file = index_dir / f"{index_prefix}.ids.txt"
-        known_ids = (
-            idmap_file.read_text(encoding="utf-8").splitlines() if idmap_file.exists() else []
+    @staticmethod
+    def _passage_texts(
+        passages_file: Path, offset_map: dict[str, int], ids: list[str]
+    ) -> list[str]:
+        texts = []
+        with open(passages_file, encoding="utf-8") as f:
+            for passage_id in ids:
+                f.seek(offset_map[passage_id])
+                texts.append(json.loads(f.readline())["text"])
+        return texts
+
+    def _rebuild_hnsw_graph(
+        self,
+        path: Path,
+        meta: dict[str, Any],
+        offset_map: dict[str, int],
+        distance_metric: str,
+        is_pruned: bool,
+    ) -> None:
+        """Rebuild the graph from every passage in the store.
+
+        An update finishes its passage store before it swaps in a rebuilt graph, so the store
+        is complete when a crash leaves the swap unfinished; the graph files and the side
+        state then are not, and every vector is embedded again from text.
+        """
+        from leann_backend_hnsw.hnsw_backend import stage_graph, swap_in_graph
+
+        ids = list(offset_map)
+        passages_file = path.with_name(f"{path.name}.passages.jsonl")
+        vectors = self._embed_for_update(
+            self._passage_texts(passages_file, offset_map, ids), meta, distance_metric
         )
-        label_ids = [
-            known_ids[label] if label < len(known_ids) else str(label)
-            for label in range(index.ntotal)
-        ]
-        taken_ids = set(offset_map) | set(label_ids)
-        next_id = index.ntotal
-        for chunk in valid_chunks:
-            while str(next_id) in taken_ids:
-                next_id += 1
-            new_id = str(next_id)
-            next_id += 1
-            chunk.setdefault("metadata", {})["id"] = new_id
-            chunk["id"] = new_id
-            label_ids.append(new_id)
+        build_kwargs = _hnsw_build_kwargs(meta, is_pruned)
+        swap_in_graph(path, stage_graph(path, vectors, ids, **build_kwargs))
 
-        # Append passages/offsets before we attempt index.add so the ZMQ server
-        # can resolve newly assigned IDs during recompute. Keep rollback hooks
-        # so we can restore files if the update fails mid-way.
-        rollback_passages_size = passages_file.stat().st_size if passages_file.exists() else 0
-        offset_map_backup = offset_map.copy()
-        idmap_backup = idmap_file.read_bytes() if idmap_file.exists() else None
+    def _update_hnsw_index(
+        self,
+        path: Path,
+        meta: dict[str, Any],
+        offset_map: dict[str, int],
+        graph: "_HNSWGraph",
+        valid_chunks: list[dict[str, Any]],
+        embeddings: np.ndarray,
+        remove_passage_ids: list[str],
+        distance_metric: str,
+    ) -> None:
+        """Apply an update beside the graph, and rebuild the graph when the update makes the
+        removed and buffered passages pass ``LEANN_HNSW_REBUILD_SHARE`` of its nodes.
 
-        try:
-            with open(passages_file, "a", encoding="utf-8") as f:
-                for chunk in valid_chunks:
-                    offset = f.tell()
-                    json.dump(
-                        {
-                            "id": chunk["id"],
-                            "text": chunk["text"],
-                            "metadata": chunk.get("metadata", {}),
-                        },
-                        f,
-                        ensure_ascii=False,
-                    )
-                    f.write("\n")
-                    offset_map[chunk["id"]] = offset
+        Writes, in order: the new passages, the side state (the commit), BM25, the passage store
+        compacted to the live passages, the metadata, and last a rebuilt graph. A crash before
+        the commit leaves the index as it was, apart from appended passages that nothing refers
+        to, which the next compaction drops, and the text of an ID that the update removes and
+        adds again (content-hash or explicit IDs), which already reads the new line.
+        """
+        from leann_backend_hnsw.hnsw_backend import (
+            SideState,
+            save_side_state,
+            stage_graph,
+            swap_in_graph,
+        )
 
-            with open(offset_file, "wb") as f:
-                pickle.dump(offset_map, f)
-            with open(idmap_file, "w", encoding="utf-8") as f:
-                f.writelines(f"{passage_id}\n" for passage_id in label_ids)
+        passages_file = path.with_name(f"{path.name}.passages.jsonl")
+        offset_file = path.with_name(f"{path.name}.passages.idx")
 
-            server_manager: Optional[EmbeddingServerManager] = None
-            server_started = False
-            requested_zmq_port = int(os.getenv("LEANN_UPDATE_ZMQ_PORT", "5557"))
-
-            try:
-                if needs_recompute:
-                    server_manager = EmbeddingServerManager(
-                        backend_module_name="leann_backend_hnsw.hnsw_embedding_server"
-                    )
-                    server_started, actual_port = server_manager.start_server(
-                        port=requested_zmq_port,
-                        model_name=self.embedding_model,
-                        embedding_mode=passage_meta_mode,
-                        passages_file=str(meta_path),
-                        distance_metric=distance_metric,
-                        use_daemon=False,
-                        enable_warmup=False,
-                        provider_options=passage_provider_options,
-                    )
-                    if not server_started:
-                        raise RuntimeError(
-                            "Failed to start HNSW embedding server for recompute update."
-                        )
-                    if actual_port != requested_zmq_port:
-                        logger.warning(
-                            "Embedding server started on port %s instead of requested %s. "
-                            "Using reassigned port.",
-                            actual_port,
-                            requested_zmq_port,
-                        )
-                    if hasattr(index.hnsw, "set_zmq_port"):
-                        index.hnsw.set_zmq_port(actual_port)
-                    elif hasattr(index, "set_zmq_port"):
-                        index.set_zmq_port(actual_port)
-
-                if needs_recompute:
-                    for i in range(embeddings.shape[0]):
-                        print(f"add {i} embeddings")
-                        index.add(1, faiss.swig_ptr(embeddings[i : i + 1]))
-                else:
-                    index.add(embeddings.shape[0], faiss.swig_ptr(embeddings))
-                faiss.write_index(index, str(index_file))
-            finally:
-                if server_started and server_manager is not None:
-                    server_manager.stop_server()
-
-        except Exception:
-            # Roll back appended passages/offset map to keep files consistent.
-            if passages_file.exists():
-                with open(passages_file, "rb+") as f:
-                    f.truncate(rollback_passages_size)
-            offset_map = offset_map_backup
-            with open(offset_file, "wb") as f:
-                pickle.dump(offset_map, f)
-            if idmap_backup is None:
-                idmap_file.unlink(missing_ok=True)
+        live_labels = graph.live_labels()
+        buffer = dict(zip(graph.side.buffer_ids.tolist(), graph.side.buffer_vectors))
+        removed_labels: list[int] = []
+        missing = 0
+        for passage_id in dict.fromkeys(remove_passage_ids):
+            if buffer.pop(passage_id, None) is not None:
+                continue
+            labels = live_labels.pop(passage_id, None)
+            if labels is None:
+                missing += 1
             else:
-                idmap_file.write_bytes(idmap_backup)
-            raise
+                removed_labels.extend(labels)
+        if missing:
+            logger.warning(
+                "HNSW update_index: %d of %d passage IDs to remove are not in the index.",
+                missing,
+                len(remove_passage_ids),
+            )
 
-        meta["total_passages"] = len(offset_map)
-        with open(meta_path, "w", encoding="utf-8") as f:
-            json.dump(meta, f, indent=2)
-        self._update_bm25(meta, index_dir, [], valid_chunks)
-
-        logger.info(
-            "Appended %d passages to index '%s'. New total: %d",
-            len(valid_chunks),
-            index_path,
-            len(offset_map),
+        # A removed passage's node keeps routing searches, as the vector it stood for.
+        if graph.is_pruned:
+            removed_ids = [graph.label_ids[label] for label in removed_labels]
+            removed_vectors = self._embed_for_update(
+                self._passage_texts(passages_file, offset_map, removed_ids), meta, distance_metric
+            )
+        else:
+            removed_vectors = graph.stored_vectors(removed_labels)
+        dead_labels = np.concatenate(
+            [graph.side.dead_labels, np.array(removed_labels, dtype=np.int64)]
+        )
+        dead_vectors = np.concatenate([graph.side.dead_vectors, removed_vectors])
+        order = np.argsort(dead_labels, kind="stable")
+        for chunk, vector in zip(valid_chunks, embeddings):
+            chunk["metadata"]["id"] = chunk["id"]
+            buffer[chunk["id"]] = vector
+        side = SideState(
+            dead_labels[order],
+            dead_vectors[order],
+            np.array(list(buffer), dtype=str),
+            np.array(list(buffer.values()), dtype=np.float32).reshape(-1, graph.index.d),
         )
 
-        self.chunks.clear()
+        # Rebuild first, so that a failed build changes nothing; swap the graph in last.
+        staging_dir = None
+        rebuild_share = float(os.getenv("LEANN_HNSW_REBUILD_SHARE", "0.05"))
+        side_count = len(side.dead_labels) + len(side.buffer_ids)
+        if (live_labels or buffer) and side_count > rebuild_share * graph.index.ntotal:
+            graph_labels = sorted(label for labels in live_labels.values() for label in labels)
+            graph_ids = [graph.label_ids[label] for label in graph_labels]
+            if graph.is_pruned:
+                graph_vectors = self._embed_for_update(
+                    self._passage_texts(passages_file, offset_map, graph_ids),
+                    meta,
+                    distance_metric,
+                )
+            else:
+                graph_vectors = graph.stored_vectors(graph_labels)
+            staging_dir = stage_graph(
+                path,
+                np.concatenate([graph_vectors, side.buffer_vectors]),
+                graph_ids + side.buffer_ids.tolist(),
+                **_hnsw_build_kwargs(meta, graph.is_pruned),
+            )
 
-        if needs_recompute:
-            from leann_backend_hnsw.convert_to_csr import prune_hnsw_embeddings_inplace
-
-            prune_hnsw_embeddings_inplace(str(index_file))
+        # A chunk appended under an ID the store holds (a passage removed and added again)
+        # leaves the old line without an offset; grep search would still read it.
+        replaced = any(chunk["id"] in offset_map for chunk in valid_chunks)
+        self._append_passages(passages_file, offset_file, offset_map, valid_chunks)
+        save_side_state(path, side)
+        self._update_bm25(meta, path.parent, remove_passage_ids, valid_chunks)
+        live_ids = set(live_labels) | set(buffer)
+        dropped = [passage_id for passage_id in offset_map if passage_id not in live_ids]
+        if replaced or dropped:
+            for passage_id in dropped:
+                del offset_map[passage_id]
+            self._compact_passages(passages_file, offset_file, offset_map)
+        meta["total_passages"] = len(offset_map)
+        with open(path.with_name(f"{path.name}.meta.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f, indent=2)
+        if staging_dir is not None:
+            swap_in_graph(path, staging_dir)
+        logger.info(
+            "Updated HNSW index '%s': %d passages, %s.",
+            path,
+            len(offset_map),
+            "graph rebuilt"
+            if staging_dir is not None
+            else f"{side_count} removed or added since the graph was built",
+        )
 
 
 class LeannSearcher:

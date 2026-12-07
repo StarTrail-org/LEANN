@@ -158,6 +158,10 @@ def _build_passages_signature(passages_file: Optional[str]) -> Optional[dict]:
 
     meta_path = Path(passages_file)
     signature: dict[str, object] = {"meta": _safe_stat_signature(meta_path)}
+    # An HNSW update's side state (leann_backend_hnsw.hnsw_backend.side_state_path), which
+    # the embedding server reads when it starts.
+    side_path = meta_path.with_name(meta_path.name.removesuffix(".meta.json") + ".side.npz")
+    signature["side"] = _safe_stat_signature(side_path)
 
     try:
         with meta_path.open(encoding="utf-8") as fh:
