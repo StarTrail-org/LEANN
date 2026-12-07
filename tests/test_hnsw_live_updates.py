@@ -190,7 +190,9 @@ def _graph_facts(passages: dict[str, str], metric: str, tmp_path: Path) -> tuple
         graph_degree=4,
         num_threads=1,
     ).build(vectors, list(passages), str(twin))
-    graph = faiss.read_index(str(twin.with_name("twin.index"))).hnsw
+    # Keep the index object alive: `.hnsw` on a temporary SWIG proxy reads freed memory.
+    stored = faiss.read_index(str(twin.with_name("twin.index")))
+    graph = stored.hnsw
     entry = int(graph.entry_point)
     neighbors = faiss.rev_swig_ptr(graph.neighbors.data(), int(graph.neighbors.size()))
     lo, hi = int(graph.offsets.at(entry)), int(graph.offsets.at(entry + 1))
@@ -202,7 +204,8 @@ def _entry_point(index: Path, form: str) -> int:
     config = faiss.HNSWIndexConfig()
     config.is_compact = FORMS[form]["is_compact"]
     config.is_recompute = FORMS[form]["is_recompute"]
-    return int(faiss.read_index(str(index.with_name("docs.index")), 0, config).hnsw.entry_point)
+    stored = faiss.read_index(str(index.with_name("docs.index")), 0, config)
+    return int(stored.hnsw.entry_point)
 
 
 @pytest.mark.parametrize("metric", ["mips", "cosine", "l2"])
