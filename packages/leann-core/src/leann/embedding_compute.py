@@ -95,7 +95,7 @@ def get_model_token_limit(
         # Try LM Studio SDK discovery
         if "1234" in base_url or "lmstudio" in base_url.lower() or "lm.studio" in base_url.lower():
             # Convert HTTP to WebSocket URL
-            ws_url = base_url.replace("https://", "wss://").replace("http://", "ws://")
+            ws_url = base_url.rstrip("/").replace("https://", "wss://").replace("http://", "ws://")
             # Remove /v1 suffix if present
             if ws_url.endswith("/v1"):
                 ws_url = ws_url[:-3]
@@ -250,8 +250,12 @@ def _query_ollama_context_limit(model_name: str, base_url: str) -> Optional[int]
     try:
         import requests
 
+        ollama_base = base_url.rstrip("/")
+        if ollama_base.endswith("/v1"):
+            ollama_base = ollama_base[:-3]
+
         response = requests.post(
-            f"{base_url}/api/show",
+            f"{ollama_base}/api/show",
             json={"name": model_name},
             timeout=5,
         )
@@ -992,7 +996,7 @@ def compute_embeddings_openai(
         texts = [f"{prompt_template}{text}" for text in texts]
 
     # Query token limit and apply truncation
-    token_limit = get_model_token_limit(model_name, base_url=effective_base_url)
+    token_limit = get_model_token_limit(model_name, base_url=resolved_base_url)
     logger.info(f"Using token limit: {token_limit} for model '{model_name}'")
     texts = truncate_to_token_limit(texts, token_limit)
 
