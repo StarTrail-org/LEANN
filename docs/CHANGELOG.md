@@ -339,3 +339,10 @@ dropped and the wheel floor moved with it.
   present: what the synchronizer tracks is decided without reading file contents, so an
   unreadable file stays a tracked path and never triggers the removal — only a tracked set
   that is genuinely empty does.
+
+## 2026-11-28: OpenAI provider works with GPT-5 models
+
+- `leann ask --llm openai` with a `gpt-5*` model sent `max_tokens` and `temperature=0.7`,
+  which these reasoning models reject, so the answer was an API error message.
+- `OpenAIChat` now sends them `max_completion_tokens` and `temperature=1.0`, as it already
+  does for the o-series. Other models are unchanged.
