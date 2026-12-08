@@ -1096,6 +1096,19 @@ class LeannBuilder:
             self.chunks.clear()
             return
 
+        # IDs kept by this batch (explicit or already assigned) count as taken
+        # for the positional fill below — otherwise a positional chunk can be
+        # stamped with an ID an explicit chunk in the same batch already claimed.
+        claimed_ids: set[str] = set()
+        for chunk in valid_chunks:
+            cid = chunk["id"]
+            if cid is None:
+                continue
+            if cid in claimed_ids:
+                raise ValueError(f"Passage ID '{cid}' is used by multiple new chunks.")
+            claimed_ids.add(cid)
+        existing_ids |= claimed_ids
+
         next_id = 0
         for chunk in valid_chunks:
             if chunk["id"] is not None:
