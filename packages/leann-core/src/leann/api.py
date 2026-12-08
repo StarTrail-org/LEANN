@@ -107,6 +107,18 @@ def _fts5_cjk_query(query: str) -> str:
     return " OR ".join(terms)
 
 
+def _vector_scores_are_distances(backend_name: str, distance_metric: str | None) -> bool:
+    """Whether a backend's returned 'distances' are lower-is-better.
+
+    faiss (HNSW/IVF) and DiskANN return raw inner product for the
+    inner-product metrics ("mips"/"cosine") — higher is better — but L2
+    distance for "l2". flashlib* backends always return kneighbors L2
+    distance regardless of the configured metric.
+    """
+    metric = (distance_metric or "mips").lower()
+    return metric == "l2" or backend_name.startswith("flashlib")
+
+
 def get_registered_backends() -> list[str]:
     """Get list of registered backend names."""
     return list(BACKEND_REGISTRY.keys())
@@ -397,7 +409,10 @@ class Fts5BM25Index(BM25Index):
         import sqlite3
 
         if self._conn is None:
-            self._conn = sqlite3.connect(self._db_path)
+            # search() is read-only; the connection is shared across threads
+            # (concurrent LeannSearcher.search calls), so it must not be
+            # bound to the creating thread.
+            self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
             if self._cjk_ngrams is None:
                 self._cjk_ngrams = bool(self._conn.execute("PRAGMA user_version").fetchone()[0])
         return self._conn
@@ -645,6 +660,18 @@ class LeannBuilder:
             self.chunks = valid_chunks
             if not self.chunks:
                 raise ValueError("All provided chunks are empty or invalid. Nothing to index.")
+        seen_ids: set[str] = set()
+        for chunk in valid_chunks:
+            chunk_id = chunk.get("id")
+            if chunk_id is None:
+                continue
+            if chunk_id in seen_ids:
+                raise ValueError(
+                    f"Duplicate passage ID {chunk_id!r}: two chunks produced the same ID "
+                    f"(content-hash scheme with identical texts, or colliding explicit "
+                    f"IDs). Remove duplicates before building."
+                )
+            seen_ids.add(chunk_id)
         if self.dimensions is None:
             self.dimensions = len(
                 compute_embeddings(
@@ -1587,10 +1614,18 @@ class LeannSearcher:
             bm25_weight = 1.0 - vector_weight
             bm25_results = self._bm25_search(query, top_k)
             hybrid_scores: dict[str, float] = {}
+            # Vector scores are similarities for inner-product metrics but
+            # distances for L2 (and always for flashlib*), so distance scores
+            # must be negated before fusion — fusion assumes higher-is-better.
+            vector_is_distance = _vector_scores_are_distances(
+                str(self.meta_data.get("backend_name", "")),
+                (self.meta_data.get("backend_kwargs") or {}).get("distance_metric"),
+            )
+            vector_sign = -1.0 if vector_is_distance else 1.0
             # Add vector search scores (weighted by vector_weight)
             if "labels" in results and "distances" in results:
                 for doc_id, score in zip(results["labels"][0], results["distances"][0]):
-                    hybrid_scores[doc_id] = vector_weight * score
+                    hybrid_scores[doc_id] = vector_weight * vector_sign * score
             # Add BM25 scores (weighted by bm25_weight)
             for bm25_result in bm25_results:
                 doc_id = bm25_result.id

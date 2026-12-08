@@ -164,3 +164,33 @@ class TestHybridSearch:
         # All results should satisfy the metadata filter
         for r in results:
             assert r.metadata.get("doc_num", 999) < 8
+
+
+class TestVectorScoreDirection:
+    """Hybrid fusion assumes higher-is-better vector scores; the helper must
+    flag backends whose 'distances' are lower-is-better so they get negated."""
+
+    def test_inner_product_metrics_are_similarities(self):
+        from leann.api import _vector_scores_are_distances
+
+        # faiss METRIC_INNER_PRODUCT (hnsw/ivf) and DiskANN INNER_PRODUCT
+        # return raw inner product — higher is better.
+        assert _vector_scores_are_distances("hnsw", "mips") is False
+        assert _vector_scores_are_distances("hnsw", "cosine") is False
+        assert _vector_scores_are_distances("ivf", "mips") is False
+        assert _vector_scores_are_distances("diskann", "cosine") is False
+
+    def test_l2_and_flashlib_are_distances(self):
+        from leann.api import _vector_scores_are_distances
+
+        assert _vector_scores_are_distances("hnsw", "l2") is True
+        assert _vector_scores_are_distances("ivf", "l2") is True
+        assert _vector_scores_are_distances("diskann", "l2") is True
+        # flashlib* kneighbors always returns L2 distance, any metric.
+        assert _vector_scores_are_distances("flashlib", "mips") is True
+        assert _vector_scores_are_distances("flashlib-ivf", "cosine") is True
+
+    def test_missing_metric_defaults_to_mips(self):
+        from leann.api import _vector_scores_are_distances
+
+        assert _vector_scores_are_distances("hnsw", None) is False

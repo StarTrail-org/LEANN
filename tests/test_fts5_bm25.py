@@ -73,3 +73,32 @@ def test_fts5_bm25_splits_mixed_script_query_terms(tmp_path, query):
         assert [result.id for result in reopened.search(query)] == ["database"]
     finally:
         reopened.close()
+
+
+def test_fts5_bm25_search_is_safe_across_threads(tmp_path):
+    """Concurrent search() calls share one sqlite connection; it must be
+    created with check_same_thread=False or multi-threaded servers crash
+    with ProgrammingError on the second thread."""
+    import threading
+
+    db_path = tmp_path / "threads.sqlite"
+    index = Fts5BM25Index(str(db_path))
+    index.fit([{"id": "doc", "text": "concurrent retrieval test"}])
+
+    errors = []
+
+    def worker():
+        try:
+            for _ in range(20):
+                index.search("concurrent")
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    index.close()
+
+    assert not errors, f"cross-thread search raised: {errors[:1]}"
