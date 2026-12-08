@@ -1,5 +1,22 @@
+import os
 import pickle
 from pathlib import Path
+
+
+def replace_file(path: str | Path, data: bytes) -> None:
+    """Write ``path`` whole or not at all: a temporary file beside it, synced to disk, then
+    renamed over it, so that a crash leaves the old file or the new one, never a torn one."""
+    path = Path(path)
+    tmp_path = path.with_name(f"{path.name}.tmp")
+    with open(tmp_path, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, path)
+
+
+def write_offset_map(path: str | Path, offset_map: dict[str, int]) -> None:
+    replace_file(path, pickle.dumps(offset_map))
 
 
 class _OffsetMapUnpickler(pickle.Unpickler):

@@ -21,7 +21,7 @@ from leann.interactive_utils import create_api_session
 from leann.interface import LeannBackendSearcherInterface
 
 from .chat import get_llm
-from .index_offsets import load_offset_map
+from .index_offsets import load_offset_map, replace_file, write_offset_map
 from .interface import LeannBackendFactoryInterface
 from .metadata_filter import MetadataFilterEngine
 from .registry import BACKEND_REGISTRY, autodiscover_backends
@@ -513,7 +513,7 @@ class _HNSWGraph:
             known_ids[label] if label < len(known_ids) else str(label)
             for label in range(index.ntotal)
         ]
-        side = load_side_state(path, index.d, index.ntotal)
+        side = load_side_state(path, index.d, meta.get("side_state"), index.ntotal)
         return cls(index, label_ids, side, is_pruned)
 
     def live_labels(self) -> dict[str, list[int]]:
@@ -745,8 +745,7 @@ class LeannBuilder:
                 )
                 f.write("\n")
                 offset_map[chunk["id"]] = offset
-        with open(offset_file, "wb") as f:
-            pickle.dump(offset_map, f)
+        write_offset_map(offset_file, offset_map)
         texts_to_embed = [c["text"] for c in self.chunks]
         embeddings = compute_embeddings(
             texts_to_embed,
@@ -974,9 +973,17 @@ class LeannBuilder:
 
     @staticmethod
     def _compact_passages(
-        passages_file: Path, offset_file: Path, offset_map: dict[str, int]
+        passages_file: Path,
+        offset_file: Path,
+        offset_map: dict[str, int],
+        marker: Optional[Path] = None,
     ) -> None:
-        """Rewrite passages.jsonl keeping only entries referenced by offset_map."""
+        """Rewrite passages.jsonl keeping only entries referenced by offset_map.
+
+        Both new files are written in full before either replaces its original. With
+        ``marker``, the marker exists between the two replacements, so that readers refuse the
+        index if a crash falls in between, and the next update repairs it.
+        """
         live_entries: list[str] = []
         for _pid, offset in sorted(offset_map.items(), key=lambda x: x[1]):
             with open(passages_file, encoding="utf-8") as f:
@@ -990,12 +997,40 @@ class LeannBuilder:
                 data = json.loads(line)
                 new_offset_map[data["id"]] = f.tell()
                 f.write(line if line.endswith("\n") else line + "\n")
+            f.flush()
+            os.fsync(f.fileno())
 
+        if marker is not None:
+            marker.touch()
         tmp_file.replace(passages_file)
         offset_map.clear()
         offset_map.update(new_offset_map)
-        with open(offset_file, "wb") as f:
-            pickle.dump(offset_map, f)
+        write_offset_map(offset_file, offset_map)
+        if marker is not None:
+            marker.unlink()
+
+    @staticmethod
+    def _offsets_of(passages_file: Path, offset_map: dict[str, int]) -> dict[str, int]:
+        """``offset_map`` if it matches ``passages_file``; otherwise the offsets of the file's
+        own lines, as a compaction that stopped between its two replacements leaves them."""
+        with open(passages_file, "rb") as f:
+            for passage_id, offset in offset_map.items():
+                f.seek(offset)
+                try:
+                    if json.loads(f.readline())["id"] == passage_id:
+                        continue
+                except (ValueError, KeyError):
+                    pass
+                break
+            else:
+                return offset_map
+            f.seek(0)
+            offsets: dict[str, int] = {}
+            offset = 0
+            for line in f:
+                offsets[json.loads(line)["id"]] = offset
+                offset += len(line)
+        return offsets
 
     @staticmethod
     def _append_passages(
@@ -1019,8 +1054,7 @@ class LeannBuilder:
                 )
                 f.write("\n")
                 offset_map[chunk["id"]] = offset
-        with open(offset_file, "wb") as f:
-            pickle.dump(offset_map, f)
+        write_offset_map(offset_file, offset_map)
 
     @staticmethod
     def _update_bm25(
@@ -1241,6 +1275,12 @@ class LeannBuilder:
             self.chunks.clear()
             return
 
+    @staticmethod
+    def _write_meta(path: Path, meta: dict[str, Any]) -> None:
+        replace_file(
+            path.with_name(f"{path.name}.meta.json"), json.dumps(meta, indent=2).encode("utf-8")
+        )
+
     def _hnsw_rebuild_pending(self, path: Path) -> bool:
         """Whether an HNSW update stopped while it swapped in a rebuilt graph."""
         if self.backend_name != "hnsw":
@@ -1305,13 +1345,24 @@ class LeannBuilder:
         """
         from leann_backend_hnsw.hnsw_backend import stage_graph, swap_in_graph
 
-        ids = list(offset_map)
         passages_file = path.with_name(f"{path.name}.passages.jsonl")
+        repaired = self._offsets_of(passages_file, offset_map)
+        if repaired is not offset_map:
+            offset_map.clear()
+            offset_map.update(repaired)
+            write_offset_map(path.with_name(f"{path.name}.passages.idx"), offset_map)
+        ids = list(offset_map)
         vectors = self._embed_for_update(
             self._passage_texts(passages_file, offset_map, ids), meta, distance_metric
         )
         build_kwargs = _hnsw_build_kwargs(meta, is_pruned)
-        swap_in_graph(path, stage_graph(path, vectors, ids, **build_kwargs))
+        meta.pop("side_state", None)
+        meta["total_passages"] = len(offset_map)
+        swap_in_graph(
+            path,
+            stage_graph(path, vectors, ids, **build_kwargs),
+            lambda: self._write_meta(path, meta),
+        )
 
     def _update_hnsw_index(
         self,
@@ -1327,16 +1378,22 @@ class LeannBuilder:
         """Apply an update beside the graph, and rebuild the graph when the update makes the
         removed and buffered passages pass ``LEANN_HNSW_REBUILD_SHARE`` of its nodes.
 
-        Writes, in order: the new passages, the side state (the commit), BM25, the passage store
-        compacted to the live passages, the metadata, and last a rebuilt graph. A crash before
-        the commit leaves the index as it was, apart from appended passages that nothing refers
-        to, which the next compaction drops, and the text of an ID that the update removes and
-        adds again (content-hash or explicit IDs), which already reads the new line.
+        Writes, in order: the new passages, the new side state beside the old one, the metadata
+        that records it (the commit), the side state under its name, BM25, the offsets of the
+        live passages, the passage store compacted to them, and last a rebuilt graph. Every file
+        is replaced whole (written beside, synced, renamed), and the two steps that replace
+        files which must change together (the compaction, the graph swap) run under the marker
+        that makes readers refuse the index and the next update repair it. A crash before the
+        commit leaves the index as it was, apart from appended passages that nothing refers to,
+        which the next compaction drops, and the text of an ID that the update removes and adds
+        again (content-hash or explicit IDs), which already reads the new line.
         """
         from leann_backend_hnsw.hnsw_backend import (
             SideState,
-            save_side_state,
+            publish_side_state,
+            rebuild_marker_path,
             stage_graph,
+            stage_side_state,
             swap_in_graph,
         )
 
@@ -1411,19 +1468,26 @@ class LeannBuilder:
         # leaves the old line without an offset; grep search would still read it.
         replaced = any(chunk["id"] in offset_map for chunk in valid_chunks)
         self._append_passages(passages_file, offset_file, offset_map, valid_chunks)
-        save_side_state(path, side)
-        self._update_bm25(meta, path.parent, remove_passage_ids, valid_chunks)
         live_ids = set(live_labels) | set(buffer)
         dropped = [passage_id for passage_id in offset_map if passage_id not in live_ids]
+        if side.dead_labels.size or side.buffer_ids.size or meta.get("side_state"):
+            meta["side_state"] = stage_side_state(path, side, graph.index.ntotal)
+        meta["total_passages"] = len(offset_map) - len(dropped)
+        self._write_meta(path, meta)
+        publish_side_state(path)
+        self._update_bm25(meta, path.parent, remove_passage_ids, valid_chunks)
         if replaced or dropped:
             for passage_id in dropped:
                 del offset_map[passage_id]
-            self._compact_passages(passages_file, offset_file, offset_map)
-        meta["total_passages"] = len(offset_map)
-        with open(path.with_name(f"{path.name}.meta.json"), "w", encoding="utf-8") as f:
-            json.dump(meta, f, indent=2)
+            # The live offsets first, so that the repair after a crash in the compaction
+            # rebuilds from the live passages whichever of its two files was replaced.
+            write_offset_map(offset_file, offset_map)
+            self._compact_passages(
+                passages_file, offset_file, offset_map, marker=rebuild_marker_path(path)
+            )
         if staging_dir is not None:
-            swap_in_graph(path, staging_dir)
+            meta.pop("side_state", None)
+            swap_in_graph(path, staging_dir, lambda: self._write_meta(path, meta))
         logger.info(
             "Updated HNSW index '%s': %d passages, %s.",
             path,

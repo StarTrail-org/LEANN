@@ -354,8 +354,14 @@ dropped and the wheel floor moved with it.
   search time. This is the paper's soft deletion and delayed insertion, except that buffered
   passages are not inserted later: when removed and added passages together pass
   `LEANN_HNSW_REBUILD_SHARE` (default 0.05) of the graph's nodes, the update rebuilds the graph from
-  the passage store. A searcher refuses the index while `<name>.leann.rebuilding` exists, and the
-  next `update_index()` rebuilds it.
+  the passage store.
+- The metadata records the side file (`side_state`: counts, the graph's size, its SHA-256) and is
+  the update's commit; every file an update writes is replaced whole (written beside, synced,
+  renamed), so an update that stops leaves the old index or the new one. A side file that the
+  metadata does not record, a missing one, or one written for another graph is refused, and
+  while files that change together are replaced, `<name>.leann.rebuilding` makes a searcher
+  refuse the index; both refusals name the command that makes the index open again (`leann
+  rebuild <name> --force` for an index that `leann build` made).
 - On the same index `leann build` takes 6.8 s for a one-line edit of a 31-chunk file (66.5 s
   before), 6.9 s for a deleted 122-chunk file (66.6 s) and 6.4 s for the added 45-chunk file
   (1,744 s). Searches miss what the unchanged graph misses, and a few results more on questions

@@ -1610,7 +1610,8 @@ Examples:
                 pattern_base = app_file_base or ""
                 for f in index_dir.glob(f"{pattern_base}.leann*"):
                     try:
-                        f.unlink()
+                        # A folder too: the graph an HNSW update staged and did not swap in.
+                        _cleanup_path(f)
                         removed += 1
                     except Exception:
                         errors += 1

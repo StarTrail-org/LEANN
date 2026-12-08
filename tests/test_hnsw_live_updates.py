@@ -177,6 +177,13 @@ def _side_counts(index: Path) -> tuple[int, int]:
         return len(side["dead_labels"]), len(side["buffer_ids"])
 
 
+def _edit_meta(index: Path, edit) -> None:
+    meta_path = Path(f"{index}.meta.json")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    edit(meta)
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+
 def _graph_facts(passages: dict[str, str], metric: str, tmp_path: Path) -> tuple[str, list[str]]:
     """Entry point and its neighbours on every level, read from a graph that keeps its lists in
     the form the bindings expose; one build thread makes it the graph every form builds."""
@@ -353,7 +360,7 @@ def test_a_side_file_naming_labels_the_graph_lacks_is_refused(tmp_path, embedded
     index = tmp_path / "docs.leann"
     _build(index, _corpus(20, seed=17), "pruned", "mips")
     no_vectors = np.zeros((0, DIM), dtype=np.float32)
-    hnsw_backend.save_side_state(
+    record = hnsw_backend.stage_side_state(
         index,
         hnsw_backend.SideState(
             np.array([20], dtype=np.int64),
@@ -361,7 +368,10 @@ def test_a_side_file_naming_labels_the_graph_lacks_is_refused(tmp_path, embedded
             np.zeros(0, dtype=str),
             no_vectors,
         ),
+        graph_labels=20,
     )
+    _edit_meta(index, lambda meta: meta.update(side_state=record))
+    hnsw_backend.publish_side_state(index)
     with pytest.raises(RuntimeError, match="does not have"):
         LeannSearcher(str(index), enable_warmup=False, use_daemon=False)
     with pytest.raises(RuntimeError, match="does not have"):
@@ -580,7 +590,17 @@ def test_several_queries_in_one_call(tmp_path, embedded, metric):
 
 
 @pytest.mark.parametrize(
-    "crash_after", ["append", "commit", "bm25", "compaction", "metadata", "graph swap"]
+    "crash_after",
+    [
+        "append",
+        "staged side state",
+        "commit",
+        "bm25",
+        "passage store swap",
+        "compaction",
+        "metadata",
+        "graph swap",
+    ],
 )
 def test_an_update_stopped_after_each_step(tmp_path, embedded, monkeypatch, crash_after):
     """What a search sees after the update stops at each step, and what the next update does."""
@@ -607,8 +627,20 @@ def test_an_update_stopped_after_each_step(tmp_path, embedded, monkeypatch, cras
 
     if crash_after == "append":
         after(LeannBuilder, "_append_passages")
+    elif crash_after == "staged side state":
+        after(hnsw_backend, "stage_side_state")
     elif crash_after == "commit":
-        after(hnsw_backend, "save_side_state")
+        after(LeannBuilder, "_write_meta")
+    elif crash_after == "passage store swap":
+        # Between the compacted passage file and its offsets, the two files that change together.
+        real_write = api.write_offset_map
+
+        def write_offset_map(path, offsets):
+            if _marker(index).exists():
+                raise CrashError("between the passage file and its offsets")
+            real_write(path, offsets)
+
+        crash.setattr(api, "write_offset_map", write_offset_map)
     elif crash_after == "bm25":
         after(LeannBuilder, "_update_bm25")
     elif crash_after == "compaction":
@@ -618,7 +650,7 @@ def test_an_update_stopped_after_each_step(tmp_path, embedded, monkeypatch, cras
         crash.setenv("LEANN_HNSW_REBUILD_SHARE", "0.05")
         real_swap = hnsw_backend.swap_in_graph
 
-        def swap(index_path, staging_dir):
+        def swap(index_path, staging_dir, write_meta):
             if crash_after == "metadata":
                 raise CrashError("before the swap")
 
@@ -636,7 +668,7 @@ def test_an_update_stopped_after_each_step(tmp_path, embedded, monkeypatch, cras
 
             crash.setattr(hnsw_backend, "os", StopAfterGraph())
             try:
-                real_swap(index_path, staging_dir)
+                real_swap(index_path, staging_dir, write_meta)
             finally:
                 crash.setattr(hnsw_backend, "os", os)
 
@@ -648,12 +680,12 @@ def test_an_update_stopped_after_each_step(tmp_path, embedded, monkeypatch, cras
     finally:
         crash.undo()
 
-    if crash_after == "append":
+    if crash_after in ("append", "staged side state"):
         # Nothing committed: the old index, with the appended passages unreferenced.
         _assert_exact(_search(index), old, "mips")
         _update(index, "pruned", "mips", add=added, remove=removed)
-    elif crash_after == "graph swap":
-        with pytest.raises(RuntimeError, match="leann build"):
+    elif crash_after in ("graph swap", "passage store swap"):
+        with pytest.raises(RuntimeError, match="update_index"):
             LeannSearcher(str(index), enable_warmup=False, use_daemon=False)
         # With nothing to change, the next update rebuilds the graph from the passage store.
         _builder("pruned", "mips").update_index(str(index))
@@ -709,7 +741,8 @@ def test_server_answers_removed_nodes_from_their_stored_vectors(tmp_path, embedd
     assert flat == pytest.approx(vectors[9].tolist() + vectors[2].tolist(), rel=1e-5)
 
 
-def test_cli_updates_a_modified_a_removed_and_an_added_file(tmp_path, embedded, monkeypatch):
+def _cli_index(tmp_path, monkeypatch, files: dict[str, str]):
+    """`leann build docs --docs <tmp_path>/docs` over one text file per passage, run in process."""
     import asyncio
 
     from leann.cli import LeannCLI
@@ -717,7 +750,6 @@ def test_cli_updates_a_modified_a_removed_and_an_added_file(tmp_path, embedded, 
     monkeypatch.chdir(tmp_path)
     docs = tmp_path / "docs"
     docs.mkdir()
-    files = _corpus(12, seed=12, prefix="f")
     for name, text in files.items():
         (docs / f"{name}.txt").write_text(text, encoding="utf-8")
 
@@ -739,6 +771,22 @@ def test_cli_updates_a_modified_a_removed_and_an_added_file(tmp_path, embedded, 
     monkeypatch.setattr(cli, "register_project_dir", lambda: None)
     build = ["build", "docs", "--docs", str(docs), "--backend-name", "hnsw"]
     asyncio.run(cli.build_index(cli.create_parser().parse_args(build)))
+    return cli, build, docs
+
+
+def _assert_files_are_searched_exactly(index: Path, docs: Path) -> None:
+    current = {p.stem: p.read_text(encoding="utf-8") for p in docs.glob("*.txt")}
+    assert sorted(_stored_passages(index).values()) == sorted(current.values())
+    text_of = _stored_passages(index)
+    for got, query in zip(_search(index), QUERIES):
+        want = _exact(current, query, "mips", 5)
+        assert [text_of[i] for i, _ in got] == [current[name] for name, _ in want]
+
+
+def test_cli_updates_a_modified_a_removed_and_an_added_file(tmp_path, embedded, monkeypatch):
+    import asyncio
+
+    cli, build, docs = _cli_index(tmp_path, monkeypatch, _corpus(12, seed=12, prefix="f"))
 
     (docs / "f1.txt").write_text(_text([0.7, -0.7, 0.1, 0.0]), encoding="utf-8")
     (docs / "f2.txt").unlink()
@@ -747,14 +795,7 @@ def test_cli_updates_a_modified_a_removed_and_an_added_file(tmp_path, embedded, 
 
     index = Path(cli.get_index_path("docs"))
     assert _side_counts(index) == (2, 2)  # f1's and f2's old chunks; f1's and f99's new ones
-    current = {p.stem: p.read_text(encoding="utf-8") for p in docs.glob("*.txt")}
-    texts = sorted(_stored_passages(index).values())
-    assert texts == sorted(current.values())
-    results = _search(index)
-    text_of = _stored_passages(index)
-    for got, query in zip(results, QUERIES):
-        want = _exact(current, query, "mips", 5)
-        assert [text_of[i] for i, _ in got] == [current[name] for name, _ in want]
+    _assert_files_are_searched_exactly(index, docs)
 
     # Deleting every file still drops the index through the full rebuild (#491).
     for file in docs.glob("*.txt"):
@@ -762,3 +803,184 @@ def test_cli_updates_a_modified_a_removed_and_an_added_file(tmp_path, embedded, 
     asyncio.run(cli.build_index(cli.create_parser().parse_args(build)))
     assert not Path(f"{index}.meta.json").exists()
     assert not _side_file(index).exists()
+
+
+def test_the_metadata_records_the_side_state_it_commits(tmp_path, embedded):
+    import hashlib
+
+    index = tmp_path / "docs.leann"
+    passages = _corpus(30, seed=21)
+    _build(index, passages, "pruned", "mips")
+    # Without updates, the index is as `main` writes it: no record, no side file.
+    assert "side_state" not in json.loads(Path(f"{index}.meta.json").read_text())
+    assert not _side_file(index).exists()
+
+    _update(index, "pruned", "mips", add={"new": _text([0.4, 0.1, -0.2, 0.9])}, remove=["p3"])
+    meta = json.loads(Path(f"{index}.meta.json").read_text())
+    assert meta.get("side_state") == {
+        "dead": 1,
+        "buffered": 1,
+        "graph_labels": 30,
+        "sha256": hashlib.sha256(_side_file(index).read_bytes()).hexdigest(),
+    }
+
+
+@pytest.mark.parametrize("damage", ["missing", "another state", "unrecorded", "graph changed"])
+def test_side_state_that_does_not_match_the_metadata_is_refused(tmp_path, embedded, damage):
+    """A reader that ignored the side state would return removed passages and miss added ones."""
+    index = tmp_path / "docs.leann"
+    _build(index, _corpus(30, seed=22), "pruned", "mips")
+    _update(index, "pruned", "mips", add={"a": _text([0.4, 0.1, -0.2, 0.9])}, remove=["p3"])
+    first = _side_file(index).read_bytes()
+    _update(index, "pruned", "mips", add={"b": _text([-0.4, 0.3, 0.2, 0.1])}, remove=["p8"])
+    if damage == "missing":
+        _side_file(index).unlink()
+    elif damage == "another state":
+        _side_file(index).write_bytes(first)
+    elif damage == "unrecorded":
+        # As LEANN 0.3.9's LeannBuilder.build_index leaves it: its metadata beside the old side file.
+        _edit_meta(index, lambda meta: meta.pop("side_state", None))
+    else:
+        # As LEANN 0.3.9 leaves it after inserting a passage: one more label, the record unchanged.
+        _edit_meta(index, lambda meta: meta.setdefault("side_state", {}).update(graph_labels=31))
+
+    for open_index in (
+        lambda: LeannSearcher(str(index), enable_warmup=False, use_daemon=False),
+        lambda: _update(index, "pruned", "mips", add={"c": _text([0.1, 0.1, 0.1, 0.1])}),
+    ):
+        with pytest.raises(RuntimeError, match=r"Build the index again \(LeannBuilder.build_index"):
+            open_index()
+
+
+class _CutShort:
+    """A file whose first write stores half its data and fails, as a crash in the middle of the
+    write leaves it."""
+
+    def __init__(self, file):
+        self._file = file
+
+    def write(self, data):
+        self._file.write(data[: len(data) // 2])
+        self._file.flush()
+        raise OSError("stopped in the middle of the write")
+
+    def __getattr__(self, name):
+        return getattr(self._file, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._file.close()
+
+
+@pytest.mark.parametrize(
+    ("written", "name_part"),
+    [("metadata", ".meta.json"), ("offsets", ".passages.idx"), ("side state", ".side.npz")],
+)
+def test_a_write_cut_short_leaves_the_previous_state(
+    tmp_path, embedded, monkeypatch, written, name_part
+):
+    import builtins
+
+    import leann.index_offsets
+
+    index = tmp_path / "docs.leann"
+    old = _corpus(30, seed=23)
+    _build(index, old, "pruned", "mips")
+    _update(index, "pruned", "mips", add={"a": _text([0.4, 0.1, -0.2, 0.9])}, remove=["p3"])
+    old = {k: v for k, v in old.items() if k != "p3"} | {"a": _text([0.4, 0.1, -0.2, 0.9])}
+    added, removed = {"b": _text([-0.4, 0.3, 0.2, 0.1])}, ["p8", "a"]
+    new = {k: v for k, v in old.items() if k not in removed} | added
+
+    def cut_short_open(file, mode="r", *args, **kwargs):
+        opened = builtins.open(file, mode, *args, **kwargs)
+        return _CutShort(opened) if "w" in mode and name_part in str(file) else opened
+
+    with monkeypatch.context() as cut:
+        for module in (api, leann.index_offsets, hnsw_backend):
+            cut.setattr(module, "open", cut_short_open, raising=False)
+        with pytest.raises(OSError, match="middle of the write"):
+            _update(index, "pruned", "mips", add=added, remove=removed)
+
+    _assert_exact(_search(index), old, "mips")
+    _update(index, "pruned", "mips", add=added, remove=removed)
+    assert _stored_passages(index) == new
+    _assert_exact(_search(index), new, "mips")
+
+
+@pytest.mark.parametrize("layout", ["leann build", "python"])
+def test_an_unfinished_update_names_the_command_that_finishes_it(tmp_path, embedded, layout):
+    if layout == "leann build":
+        index = tmp_path / ".leann" / "indexes" / "docs" / "documents.leann"
+        remedy = "Finish it with `leann rebuild docs --force`"
+    else:
+        index = tmp_path / "docs.leann"
+        remedy = f"Finish it with LeannBuilder.update_index({str(index)!r}) with nothing to add"
+    _build(index, _corpus(20, seed=24), "pruned", "mips")
+    _marker(index).touch()  # as an update that stopped in the graph swap leaves it
+    with pytest.raises(RuntimeError) as error:
+        LeannSearcher(str(index), enable_warmup=False, use_daemon=False)
+    assert "cannot be opened until that update is finished" in str(error.value)
+    assert remedy in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("refusal", "message"),
+    [
+        (
+            "unfinished update",
+            "cannot be opened until that update is finished. Finish it with "
+            "`leann rebuild docs --force`",
+        ),
+        ("unrecorded side state", "Rebuild the index with `leann rebuild docs --force`."),
+    ],
+)
+def test_the_command_a_refusal_names_opens_the_index_again(
+    tmp_path, embedded, monkeypatch, refusal, message
+):
+    import asyncio
+    from types import SimpleNamespace
+
+    cli, build, docs = _cli_index(tmp_path, monkeypatch, _corpus(12, seed=26, prefix="f"))
+    (docs / "f3.txt").write_text(_text([0.2, -0.5, 0.8, 0.1]), encoding="utf-8")
+    asyncio.run(cli.build_index(cli.create_parser().parse_args(build)))
+    index = Path(cli.get_index_path("docs"))
+    assert _side_counts(index) == (1, 1)
+    if refusal == "unfinished update":
+        _marker(index).touch()  # as an update that stopped in the graph swap leaves it
+    else:
+        # As LEANN 0.3.9's LeannBuilder.build_index leaves it: its metadata beside the old side file.
+        _edit_meta(index, lambda meta: meta.pop("side_state", None))
+    with pytest.raises(RuntimeError) as error:
+        LeannSearcher(str(index), enable_warmup=False, use_daemon=False)
+    assert message in str(error.value)
+
+    asyncio.run(cli.rebuild_index(SimpleNamespace(index_name="docs", force=True)))
+    assert not _marker(index).exists() and not _side_file(index).exists()
+    _assert_files_are_searched_exactly(index, docs)
+
+
+def test_remove_deletes_what_updates_leave_beside_an_app_index(tmp_path, embedded):
+    from leann.cli import LeannCLI
+
+    index = tmp_path / "docs.leann"
+    _build(index, _corpus(30, seed=25), "pruned", "mips")
+    _update(index, "pruned", "mips", add={"a": _text([0.4, 0.1, -0.2, 0.9])}, remove=["p3"])
+    # What an update that stopped can leave: the marker, the staged graph, temporary files.
+    _marker(index).touch()
+    staging = index.with_name("docs.leann.rebuild")
+    staging.mkdir()
+    (staging / "docs.index").write_bytes(b"staged")
+    for name in (
+        "docs.leann.side.npz.new",
+        "docs.leann.meta.json.tmp",
+        "docs.leann.passages.idx.tmp",
+    ):
+        (tmp_path / name).write_bytes(b"left over")
+    (tmp_path / "notes.txt").write_text("the user's own file", encoding="utf-8")
+    assert _side_file(index).exists()
+
+    assert LeannCLI()._delete_index_directory(tmp_path, "docs", is_app=True, app_file_base="docs")
+    # docs.index and docs.ids.txt are named by the stem; #525 adds them to the files removed.
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["docs.ids.txt", "docs.index", "notes.txt"]

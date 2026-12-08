@@ -1,12 +1,15 @@
+import hashlib
+import io
 import logging
 import os
 import platform
 import shutil
 import time
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, Optional
+from typing import Any, Callable, Literal, NamedTuple, Optional
 
 import numpy as np
+from leann.index_offsets import replace_file
 from leann.interface import (
     LeannBackendBuilderInterface,
     LeannBackendFactoryInterface,
@@ -57,38 +60,118 @@ def side_state_path(index_path: str | Path) -> Path:
     return path.with_name(f"{path.name}.side.npz")
 
 
+def staged_side_state_path(index_path: str | Path) -> Path:
+    """An update's new side state, until the metadata that records it replaces the old."""
+    path = side_state_path(index_path)
+    return path.with_name(f"{path.name}.new")
+
+
 def rebuild_marker_path(index_path: str | Path) -> Path:
-    """Exists while a rebuilt graph replaces the old one, and after a crash in between."""
+    """Exists while an update replaces files that must change together, and after a crash."""
     path = Path(index_path)
     return path.with_name(f"{path.name}.rebuilding")
 
 
-def load_side_state(index_path: str | Path, dim: int, ntotal: Optional[int] = None) -> SideState:
-    """Read the side state, or an empty one; with ``ntotal``, check every dead label is a node."""
-    path = side_state_path(index_path)
-    if not path.exists():
-        no_vectors = np.zeros((0, dim), dtype=np.float32)
-        return SideState(
-            np.zeros(0, dtype=np.int64), no_vectors, np.zeros(0, dtype=str), no_vectors
+def _cli_rebuild_command(index_path: str | Path) -> Optional[str]:
+    """The command that rebuilds an index that `leann build` made (in .leann/indexes/<name>/)
+    from its folders with its stored build options, or None for an index built in Python."""
+    path = Path(index_path)
+    if path.name == "documents.leann" and path.parent.parent.name == "indexes":
+        return f"`leann rebuild {path.parent.name} --force`"
+    return None
+
+
+def unfinished_update_message(index_path: str | Path) -> str:
+    """Why an index with the marker cannot be opened, and the command that finishes it."""
+    path = Path(index_path)
+    command = _cli_rebuild_command(path)
+    if command:
+        remedy = f"{command}, which rebuilds it from its folders with its stored build options"
+    else:
+        remedy = (
+            f"LeannBuilder.update_index({str(path)!r}) with nothing to add, which rebuilds the "
+            "graph from the passage store, or by building the index again"
         )
-    # Read the arrays and close the file: Windows cannot replace a file that is still open.
-    with np.load(path, allow_pickle=False) as data:
-        state = SideState(*(data[name] for name in SideState._fields))
+    return (
+        f"An update of {path} stopped while it replaced files that change together (the graph, "
+        f"or the passage store), so the index cannot be opened until that update is finished. "
+        f"Finish it with {remedy}."
+    )
+
+
+def _empty_side_state(dim: int) -> SideState:
+    no_vectors = np.zeros((0, dim), dtype=np.float32)
+    return SideState(np.zeros(0, dtype=np.int64), no_vectors, np.zeros(0, dtype=str), no_vectors)
+
+
+def load_side_state(
+    index_path: str | Path, dim: int, record: Optional[dict], ntotal: Optional[int] = None
+) -> SideState:
+    """Read the side state that the metadata's ``record`` describes (``side_state`` in the
+    metadata; None when the graph has none), refusing a side file that does not match it.
+
+    The record is the update's commit: the side file it names is the committed one, or the
+    staged one when an update stopped between writing the metadata and renaming the file.
+    """
+    path = side_state_path(index_path)
+    command = _cli_rebuild_command(index_path)
+    remedy = (
+        f"Rebuild the index with {command}."
+        if command
+        else "Build the index again (LeannBuilder.build_index)."
+    )
+    if record is None:
+        if path.exists():
+            raise RuntimeError(
+                f"{path} holds updates that {index_path}'s metadata does not record; it "
+                f"belongs to another graph, or another version of LEANN replaced the metadata. "
+                f"{remedy}"
+            )
+        return _empty_side_state(dim)
+    for candidate in (path, staged_side_state_path(index_path)):
+        if candidate.exists():
+            data = candidate.read_bytes()
+            if hashlib.sha256(data).hexdigest() == record.get("sha256"):
+                break
+    else:
+        problem = "does not match" if path.exists() else "is missing"
+        raise RuntimeError(
+            f"{path}, the updates beside {index_path}'s graph that its metadata records, "
+            f"{problem}. {remedy}"
+        )
+    with np.load(io.BytesIO(data), allow_pickle=False) as arrays:
+        state = SideState(*(arrays[name] for name in SideState._fields))
     if ntotal is not None and state.dead_labels.size and state.dead_labels[-1] >= ntotal:
         raise RuntimeError(f"{path} names graph labels that {index_path}'s graph does not have.")
+    if ntotal is not None and ntotal != record.get("graph_labels"):
+        raise RuntimeError(
+            f"{path} was written for a graph of {record.get('graph_labels')} labels, and "
+            f"{index_path}'s graph has {ntotal}; another version of LEANN changed the graph. "
+            f"{remedy}"
+        )
     return state
 
 
-def save_side_state(index_path: str | Path, state: SideState) -> None:
-    """Replace the side file in one step (or delete it when the state is empty)."""
-    path = side_state_path(index_path)
-    if not state.dead_labels.size and not state.buffer_ids.size:
-        path.unlink(missing_ok=True)
-        return
-    tmp_path = path.with_name(f"{path.name}.tmp")
-    with open(tmp_path, "wb") as f:
-        np.savez(f, **state._asdict())
-    os.replace(tmp_path, path)
+def stage_side_state(index_path: str | Path, state: SideState, graph_labels: int) -> dict:
+    """Write an update's side state beside the committed one and return the record for the
+    metadata. Until the metadata holds that record, readers keep reading the old state."""
+    buffer = io.BytesIO()
+    np.savez(buffer, **state._asdict())
+    data = buffer.getvalue()
+    replace_file(staged_side_state_path(index_path), data)
+    return {
+        "dead": int(state.dead_labels.size),
+        "buffered": int(state.buffer_ids.size),
+        "graph_labels": int(graph_labels),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
+def publish_side_state(index_path: str | Path) -> None:
+    """After the metadata recording it is written, give the staged side state its name."""
+    staged = staged_side_state_path(index_path)
+    if staged.exists():
+        os.replace(staged, side_state_path(index_path))
 
 
 def stage_graph(
@@ -96,19 +179,25 @@ def stage_graph(
 ) -> Path:
     """Build a graph and label map for ``ids`` in a directory beside the index."""
     path = Path(index_path)
-    staging_dir = path.with_name(f".{path.name}.rebuild")
+    staging_dir = path.with_name(f"{path.name}.rebuild")
     if staging_dir.exists():  # left by an update that stopped
         shutil.rmtree(staging_dir)
     try:
         HNSWBuilder(**build_kwargs).build(vectors, ids, str(staging_dir / path.name))
+        for name in (f"{path.stem}.index", f"{path.stem}.ids.txt"):
+            with open(staging_dir / name, "rb") as f:
+                os.fsync(f.fileno())
     except BaseException:
         shutil.rmtree(staging_dir, ignore_errors=True)
         raise
     return staging_dir
 
 
-def swap_in_graph(index_path: str | Path, staging_dir: Path) -> None:
-    """Replace the index's graph and label map with staged ones and drop its side state.
+def swap_in_graph(
+    index_path: str | Path, staging_dir: Path, write_meta: Callable[[], None]
+) -> None:
+    """Replace the index's graph and label map with staged ones, drop its side state, and
+    write the metadata (``write_meta``) that records none.
 
     Readers refuse the index while the marker exists, so a crash in between leaves an index
     that the next ``update_index()`` rebuilds from its passages.
@@ -119,6 +208,8 @@ def swap_in_graph(index_path: str | Path, staging_dir: Path) -> None:
     for name in (f"{path.stem}.index", f"{path.stem}.ids.txt"):
         os.replace(staging_dir / name, path.with_name(name))
     side_state_path(path).unlink(missing_ok=True)
+    staged_side_state_path(path).unlink(missing_ok=True)
+    write_meta()
     marker.unlink()
     shutil.rmtree(staging_dir)
 
@@ -170,6 +261,7 @@ class HNSWBuilder(LeannBackendBuilderInterface):
         index_dir.mkdir(parents=True, exist_ok=True)
         # Side state left by updates describes the graph this build replaces.
         side_state_path(path).unlink(missing_ok=True)
+        staged_side_state_path(path).unlink(missing_ok=True)
         rebuild_marker_path(path).unlink(missing_ok=True)
 
         if data.dtype != np.float32:
@@ -260,11 +352,7 @@ class HNSWSearcher(BaseSearcher):
         if not index_file.exists():
             raise FileNotFoundError(f"HNSW index file not found at {index_file}")
         if rebuild_marker_path(self.index_path).exists():
-            raise RuntimeError(
-                f"The graph of {self.index_path} is being replaced, or an update stopped while "
-                "replacing it. Run the update again (LeannBuilder.update_index), or "
-                "`leann build --force` for an index that `leann build` made."
-            )
+            raise RuntimeError(unfinished_update_message(self.index_path))
 
         hnsw_config = faiss.HNSWIndexConfig()
         hnsw_config.is_compact = self.is_compact
@@ -274,7 +362,9 @@ class HNSWSearcher(BaseSearcher):
 
         self._index = faiss.read_index(str(index_file), faiss.IO_FLAG_MMAP, hnsw_config)
 
-        self._side = load_side_state(self.index_path, self._index.d, self._index.ntotal)
+        self._side = load_side_state(
+            self.index_path, self._index.d, self.meta.get("side_state"), self._index.ntotal
+        )
         self._live_bits: Optional[np.ndarray] = None
         if self._side.dead_labels.size:
             live = np.ones(self._index.ntotal, dtype=bool)

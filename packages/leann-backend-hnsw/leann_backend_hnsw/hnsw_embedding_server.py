@@ -163,7 +163,9 @@ def create_hnsw_embedding_server(
 
     # A removed passage keeps its graph label until the graph is rebuilt, and its text is
     # gone; the update stored the vector the label stood for.
-    side_state = load_side_state(passages_file[: -len(".meta.json")], embedding_dim)
+    side_state = load_side_state(
+        passages_file[: -len(".meta.json")], embedding_dim, meta.get("side_state")
+    )
     dead_rows = {label: row for row, label in enumerate(side_state.dead_labels.tolist())}
 
     def _compute_passage_embeddings(texts: list[str]) -> np.ndarray:
