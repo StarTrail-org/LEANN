@@ -8,6 +8,7 @@ import logging
 import os
 import pickle
 import re
+import threading
 import time
 import warnings
 from abc import ABC, abstractmethod
@@ -404,6 +405,9 @@ class Fts5BM25Index(BM25Index):
         self._db_path = db_path
         self._conn: Optional[Any] = None
         self._cjk_ngrams = cjk_ngrams
+        # One shared connection is not safe for concurrent cursors on every
+        # sqlite3 build; serialize access so search() stays thread-safe.
+        self._lock = threading.Lock()
 
     def _connect(self):
         import sqlite3
@@ -447,48 +451,53 @@ class Fts5BM25Index(BM25Index):
 
     def update(self, remove_ids: list[str], documents: list[dict[str, Any]]) -> None:
         """Delete passages by ID and insert new ones, tokenized the way fit() chose."""
-        conn = self._connect()
-        conn.executemany("DELETE FROM bm25_passages WHERE id = ?", ((pid,) for pid in remove_ids))
-        conn.executemany(
-            "INSERT INTO bm25_passages(id, text) VALUES (?, ?)",
-            (
+        with self._lock:
+            conn = self._connect()
+            conn.executemany(
+                "DELETE FROM bm25_passages WHERE id = ?", ((pid,) for pid in remove_ids)
+            )
+            conn.executemany(
+                "INSERT INTO bm25_passages(id, text) VALUES (?, ?)",
                 (
-                    d["id"],
-                    _CJK_RUN.sub(_fts5_cjk_ngrams, d.get("text", ""))
-                    if self._cjk_ngrams
-                    else d.get("text", ""),
-                )
-                for d in documents
-            ),
-        )
-        conn.commit()
+                    (
+                        d["id"],
+                        _CJK_RUN.sub(_fts5_cjk_ngrams, d.get("text", ""))
+                        if self._cjk_ngrams
+                        else d.get("text", ""),
+                    )
+                    for d in documents
+                ),
+            )
+            conn.commit()
 
     def search(self, query: str, top_k: int = 5) -> list["SearchResult"]:
         # Expand CJK terms to the same n-grams used at index time. Older
         # databases retain their legacy query behaviour via PRAGMA user_version.
-        conn = self._connect()
-        if self._cjk_ngrams:
-            fts5_query = _fts5_cjk_query(query)
-        else:
-            terms = re.sub(r"[^\w\s]", "", query).lower().split()
-            fts5_query = " OR ".join(terms)
-        if not fts5_query:
-            return []
-        rows = conn.execute(
-            "SELECT id, -bm25(bm25_passages) AS score "
-            "FROM bm25_passages WHERE bm25_passages MATCH ? "
-            "ORDER BY score DESC LIMIT ?",
-            (fts5_query, top_k),
-        ).fetchall()
+        with self._lock:
+            conn = self._connect()
+            if self._cjk_ngrams:
+                fts5_query = _fts5_cjk_query(query)
+            else:
+                terms = re.sub(r"[^\w\s]", "", query).lower().split()
+                fts5_query = " OR ".join(terms)
+            if not fts5_query:
+                return []
+            rows = conn.execute(
+                "SELECT id, -bm25(bm25_passages) AS score "
+                "FROM bm25_passages WHERE bm25_passages MATCH ? "
+                "ORDER BY score DESC LIMIT ?",
+                (fts5_query, top_k),
+            ).fetchall()
         return [
             SearchResult(id=doc_id, score=float(score), text="", metadata={})
             for doc_id, score in rows
         ]
 
     def close(self) -> None:
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
 
 
 class LeannBuilder:
