@@ -733,12 +733,15 @@ Message: {readable_text if readable_text else message_text}
             print("Please ensure WeChat is running and WeChatTweak is installed.")
             return None
 
-    def find_or_export_wechat_data(self, export_dir: str = "./wechat_export_direct") -> list[Path]:
+    def find_or_export_wechat_data(
+        self, export_dir: str = "./wechat_export_direct", force_export: bool = False
+    ) -> list[Path]:
         """
         Find existing WeChat exports or create new ones.
 
         Args:
             export_dir: Directory to save exported chat history if needed
+            force_export: Export again into export_dir instead of reusing existing exports
 
         Returns:
             List of Path objects pointing to WeChat export directories
@@ -755,6 +758,9 @@ Message: {readable_text if readable_text else message_text}
             Path("./chat_export"),
         ]
 
+        if force_export:
+            possible_export_dirs = []
+
         for export_dir_path in possible_export_dirs:
             if export_dir_path.exists() and any(export_dir_path.glob("*.json")):
                 export_dirs.append(export_dir_path)
@@ -762,7 +768,9 @@ Message: {readable_text if readable_text else message_text}
 
         # If no existing exports, try to export automatically
         if not export_dirs:
-            print("No existing WeChat exports found. Starting direct export...")
+            if not force_export:
+                print("No existing WeChat exports found.")
+            print("Starting direct export...")
 
             # Try to export using wechat-exporter
             exported_path = self.export_wechat_chat_history(export_dir)
