@@ -6,6 +6,7 @@ real HNSW embedding server with a model-free embedder (tests/support/vector_text
 each passage text spells out its own vector) and count the texts it is asked to embed.
 """
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -133,6 +134,20 @@ def test_pq_codes_change_nothing_until_prune_ratio_is_set(tmp_path, embed_log):
     assert searches[0] == searches[1]
 
 
+def _assert_prune_ratio_refused(searcher, reason: str) -> None:
+    """``prune_ratio`` fails with the reason and both remedies, from search and from ask."""
+    from leann.api import LeannChat
+
+    chat = LeannChat("", llm_config={"type": "simulated"}, searcher=searcher)
+    for call in (searcher.search, chat.ask):
+        with pytest.raises(ValueError) as error:
+            call(QUERY, top_k=5, prune_ratio=0.5)
+        message = str(error.value)
+        assert reason in message
+        assert "`leann build <name> --docs <folders> --pq-bytes N --force`" in message
+        assert "pq_bytes=N in LeannBuilder" in message and "set prune_ratio=0" in message
+
+
 def test_prune_ratio_without_pq_codes_is_an_error(tmp_path, embed_log):
     from leann.api import LeannSearcher
 
@@ -141,8 +156,11 @@ def test_prune_ratio_without_pq_codes_is_an_error(tmp_path, embed_log):
     with LeannSearcher(index, enable_warmup=False, use_daemon=False) as searcher:
         # At prune_ratio 0 every strategy searches as global does, with codes or without.
         assert _search(searcher, embed_log, pruning_strategy="local")[0] == _exact_top(texts, 5)
-        with pytest.raises(ValueError, match="--pq-bytes"):
-            searcher.search(QUERY, top_k=5, prune_ratio=0.5)
+        _assert_prune_ratio_refused(
+            searcher,
+            "prune_ratio requires an index built with --pq-bytes N, and this index was built "
+            "without PQ codes.",
+        )
 
 
 @pytest.mark.parametrize(
@@ -182,14 +200,19 @@ def test_a_code_file_cut_short_is_refused(tmp_path, embed_log):
     from leann.api import LeannSearcher
     from leann_backend_hnsw.pq_codes import pq_paths
 
-    index = _build(tmp_path / "pq.leann", _corpus(300, seed=4), pq_bytes=DIM + 1)
+    texts = _corpus(300, seed=4)
+    index = _build(tmp_path / "pq.leann", texts, pq_bytes=DIM + 1)
     # As an update stopped between the count and its codes leaves it: the header counts
-    # every passage of the graph, and the last code is missing.
+    # every passage of the graph, and the last code is missing. The fork's loader would
+    # abort the process on the short read, so the codes are not loaded at all.
     _, codes_file, _ = pq_paths(tmp_path, "pq")
     with open(codes_file, "r+b") as f:
         f.truncate(codes_file.stat().st_size - (DIM + 1))
-    with pytest.raises(RuntimeError, match="rebuild the index"):
-        LeannSearcher(index, enable_warmup=False, use_daemon=False)
+    with LeannSearcher(index, enable_warmup=False, use_daemon=False) as searcher:
+        assert _search(searcher, embed_log)[0] == _exact_top(texts, 5)
+        _assert_prune_ratio_refused(
+            searcher, "the PQ codes file pq_pq_compressed.bin of this index is incomplete"
+        )
 
 
 @pytest.mark.skipif(
@@ -255,3 +278,175 @@ def test_update_index_encodes_the_new_passages(
     codes = np.frombuffer(codes_file.read_bytes()[8:], dtype=np.uint8).reshape(-1, DIM + 1)
     assert len(codes) == len(texts) + 2
     assert (codes[-1] == codes[longest]).all()
+    meta = json.loads(Path(f"{index}.meta.json").read_text())
+    assert meta.get("pq_codes", {}).get("count") == len(texts) + 2
+
+
+def _update(monkeypatch, index: str, texts: list[str], **backend_kwargs) -> None:
+    """``update_index`` with the model-free embedder, as ``leann build`` runs it on new files."""
+    import leann.api as api
+    from leann.api import LeannBuilder
+    from leann.embedding_server_manager import EmbeddingServerManager
+
+    monkeypatch.setattr(api, "compute_embeddings", lambda texts, *a, **k: _vectors(texts))
+    monkeypatch.setattr(
+        api,
+        "EmbeddingServerManager",
+        lambda backend_module_name: EmbeddingServerManager("vector_text_hnsw_server"),
+    )
+    updater = LeannBuilder(
+        backend_name="hnsw",
+        embedding_model="vector-text",
+        dimensions=DIM,
+        is_recompute=True,
+        is_compact=False,
+        **backend_kwargs,
+    )
+    for text in texts:
+        updater.add_text(text)
+    updater.update_index(index)
+
+
+def _edit_meta(index: str, edit) -> None:
+    meta_path = Path(f"{index}.meta.json")
+    meta = json.loads(meta_path.read_text())
+    edit(meta)
+    meta_path.write_text(json.dumps(meta))
+
+
+def _add_passages_as_0_3_9_does(monkeypatch, index: str, texts: list[str]) -> None:
+    """LEANN 0.3.9 has no PQ codes: it adds passages to the graph alone and writes the metadata
+    back with every key it read, the record of the codes included."""
+    kept = json.loads(Path(f"{index}.meta.json").read_text())
+
+    def forget_codes(meta):
+        meta.pop("pq_codes", None)
+        del meta["backend_kwargs"]["pq_bytes"]
+
+    def restore_codes(meta):
+        meta.update({key: kept[key] for key in ("pq_codes",) if key in kept})
+        meta["backend_kwargs"]["pq_bytes"] = kept["backend_kwargs"]["pq_bytes"]
+
+    _edit_meta(index, forget_codes)
+    _update(monkeypatch, index, texts)
+    _edit_meta(index, restore_codes)
+
+
+def _use_the_codebook_of(index_dir: Path, other_dir: Path) -> None:
+    from leann_backend_hnsw.pq_codes import pq_paths
+
+    pivots, _, norm = pq_paths(index_dir, "pq")
+    other_pivots, _, other_norm = pq_paths(other_dir, "pq")
+    pivots.write_bytes(other_pivots.read_bytes())
+    norm.write_bytes(other_norm.read_bytes())
+
+
+@pytest.mark.skipif(
+    sys.platform in ("darwin", "win32"),
+    reason="On macOS and Windows runners the native ``index.add()`` call that ``update_index()`` "
+    "makes aborts inside the FAISS bindings, taking the whole pytest session with it.",
+)
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [
+        (
+            "added by 0.3.9",
+            "the PQ codes of this index no longer match it: the codes file holds 300 codes, the "
+            "metadata records 300, and the graph has 302 passages (passages were added without "
+            "codes, for example by LEANN 0.3.9).",
+        ),
+        (
+            "codebook of another build",
+            "the PQ codebook of this index is not the one its metadata records",
+        ),
+        ("no record", "the metadata of this index does not record its PQ codes"),
+        (
+            "newer format",
+            "the PQ codes of this index are in format 2, and this version of LEANN reads format 1",
+        ),
+    ],
+)
+def test_codes_that_do_not_match_the_index_turn_off_pruning_only(
+    tmp_path, embed_log, monkeypatch, damage, reason
+):
+    from leann.api import LeannSearcher
+
+    texts = _corpus(300, seed=6)
+    index = _build(tmp_path / "pq.leann", texts, is_compact=False, pq_bytes=DIM + 1)
+    if damage == "added by 0.3.9":
+        added = ["4.5,-2.0,1.5,3.0", "0.1,0.1,0.1,0.1"]
+        _add_passages_as_0_3_9_does(monkeypatch, index, added)
+        texts = texts + added
+    elif damage == "codebook of another build":
+        _build(tmp_path / "other" / "pq.leann", _corpus(300, seed=7), pq_bytes=DIM + 1)
+        _use_the_codebook_of(tmp_path, tmp_path / "other")
+    elif damage == "no record":
+        _edit_meta(index, lambda meta: meta.pop("pq_codes", None))
+    else:
+        _edit_meta(index, lambda meta: meta.setdefault("pq_codes", {}).update(format=2))
+
+    with LeannSearcher(index, enable_warmup=False, use_daemon=False) as searcher:
+        assert _search(searcher, embed_log)[0] == _exact_top(texts, 5)
+        _assert_prune_ratio_refused(
+            searcher, f"prune_ratio requires PQ codes that match the index, and {reason}"
+        )
+
+
+@pytest.mark.parametrize("stopped", ["writing the codes", "building the graph"])
+def test_a_stopped_rebuild_never_pairs_codes_with_another_codebook(
+    tmp_path, embed_log, monkeypatch, stopped
+):
+    import leann_backend_hnsw.hnsw_backend as hnsw_backend
+    import leann_backend_hnsw.pq_codes as pq_codes
+    from leann.api import LeannSearcher
+
+    old_texts, new_texts = _corpus(300, seed=8), _corpus(300, seed=9)
+    index = _build(tmp_path / "pq.leann", old_texts, pq_bytes=DIM + 1)
+
+    with monkeypatch.context() as patch:
+        if stopped == "writing the codes":
+
+            def failing_open(path, *args, **kwargs):
+                if "_pq_compressed" in str(path):
+                    raise OSError("disk full")
+                return open(path, *args, **kwargs)
+
+            patch.setattr(pq_codes, "open", failing_open, raising=False)
+        else:
+            write_pq_files = hnsw_backend.write_pq_files
+
+            def write_then_fail(*args):
+                write_pq_files(*args)
+                raise OSError("stopped while building the graph")
+
+            patch.setattr(hnsw_backend, "write_pq_files", write_then_fail)
+        with pytest.raises(OSError):
+            _build(tmp_path / "pq.leann", new_texts, pq_bytes=DIM + 1)
+
+    # The new codebook is on disk beside the old graph and metadata (and the new passages, which
+    # the build writes first): search still runs, and pruning is refused until a rebuild completes.
+    with LeannSearcher(index, enable_warmup=False, use_daemon=False) as searcher:
+        assert len(_search(searcher, embed_log)[0]) == 5
+        _assert_prune_ratio_refused(
+            searcher, "the PQ codebook of this index is not the one its metadata records"
+        )
+
+    # A rebuild with another size replaces the codebook and the codes together.
+    _build(tmp_path / "pq.leann", new_texts, pq_bytes=3)
+    with LeannSearcher(index, enable_warmup=False, use_daemon=False) as searcher:
+        assert _search(searcher, embed_log, prune_ratio=0.5)[0] == _exact_top(new_texts, 5)
+
+
+@pytest.mark.parametrize(
+    ("stored", "message"),
+    [(DIM + 1, "has 5-byte PQ codes"), (None, "has no PQ codes")],
+)
+def test_update_with_another_pq_size_is_refused(tmp_path, embed_log, monkeypatch, stored, message):
+    texts = _corpus(300, seed=10)
+    build_kwargs = {"pq_bytes": stored} if stored else {}
+    index = _build(tmp_path / "pq.leann", texts, is_compact=False, **build_kwargs)
+    before = {f.name: f.read_bytes() for f in tmp_path.iterdir()}
+
+    with pytest.raises(ValueError, match=f"{message}.*rebuild it with --pq-bytes 3"):
+        _update(monkeypatch, index, ["0.1,0.2,0.3,0.4"], pq_bytes=3)
+    assert {f.name: f.read_bytes() for f in tmp_path.iterdir()} == before

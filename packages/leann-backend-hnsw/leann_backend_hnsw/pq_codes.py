@@ -14,11 +14,15 @@ error in ``|x|^2`` is not cancelled, and with contriever embeddings it ranked th
 worse at the same size.
 """
 
+import hashlib
+import os
 import struct
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 
+PQ_FORMAT = 1  # the layout above; recorded in the index metadata by pq_record()
 PQ_CENTROIDS = 256  # one byte per chunk; the fork's distance table has 256 entries per chunk
 # The k-means settings are faiss's defaults (ClusteringParameters): at most 256 training points
 # per centroid, 25 iterations.
@@ -113,14 +117,23 @@ def write_pq_files(data: np.ndarray, index_dir: Path, index_prefix: str, pq_byte
     ]
     # Header: 4 offsets (three blocks and the end of file), as DiskANN writes it.
     positions = np.cumsum([8 + 4 * 8] + [len(b) for b in blocks]).tolist()
-    with open(pivots_path, "wb") as f:
-        f.write(struct.pack("<ii4Q", 4, 1, *positions))
-        f.writelines(blocks)
-    with open(codes_path, "wb") as f:
-        f.write(struct.pack("<II", n, pq_bytes))
-        f.write(codes.tobytes())
-    with open(norm_path, "wb") as f:
-        f.write(struct.pack("<iid", 1, 1, max_norm2))
+    # The codebook first and the codes last, each file replaced whole. The metadata, written
+    # after the graph, records the codebook's hash, so a rebuild stopped at any point leaves the
+    # old files or a codebook the old metadata does not match, never codes read with a codebook
+    # they were not encoded with.
+    _replace_file(norm_path, [struct.pack("<iid", 1, 1, max_norm2)])
+    _replace_file(pivots_path, [struct.pack("<ii4Q", 4, 1, *positions), *blocks])
+    _replace_file(codes_path, [struct.pack("<II", n, pq_bytes), codes.tobytes()])
+
+
+def _replace_file(path: Path, chunks: list[bytes]) -> None:
+    """Write ``path`` whole or not at all: a temporary file beside it, synced, then renamed."""
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "wb") as f:
+        f.writelines(chunks)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
 
 
 def _read_block(buf: bytes, pos: int, dtype) -> np.ndarray:
@@ -129,8 +142,9 @@ def _read_block(buf: bytes, pos: int, dtype) -> np.ndarray:
     return np.frombuffer(buf, dtype=dtype, count=rows * cols, offset=pos + 8).reshape(rows, cols)
 
 
-def append_pq_codes(index_dir: Path, index_prefix: str, rows: np.ndarray) -> None:
-    """Encode passages added to an index with the codebook trained at build time."""
+def append_pq_codes(index_dir: Path, index_prefix: str, rows: np.ndarray) -> int:
+    """Encode passages added to an index with the codebook trained at build time; return the
+    number of codes."""
     pivots_path, codes_path, norm_path = pq_paths(index_dir, index_prefix)
     buf = pivots_path.read_bytes()
     pos = struct.unpack_from("<4Q", buf, 8)
@@ -146,14 +160,85 @@ def append_pq_codes(index_dir: Path, index_prefix: str, rows: np.ndarray) -> Non
         f.write(struct.pack("<I", n_old + len(rows)))
         f.seek(0, 2)
         f.write(codes.tobytes())
+    return n_old + len(rows)
+
+
+def _codes_header(codes_path: Path) -> tuple[int, int, bool]:
+    """The number of codes, their size in bytes, and whether the file holds all of them."""
+    with open(codes_path, "rb") as f:
+        n, n_chunks = struct.unpack("<II", f.read(8))
+    return n, n_chunks, codes_path.stat().st_size == 8 + n * n_chunks
 
 
 def count_pq_codes(codes_path: Path) -> int:
     """The number of codes in ``codes_path``, checked against the file's size."""
-    with open(codes_path, "rb") as f:
-        n, n_chunks = struct.unpack("<II", f.read(8))
+    n, _, complete = _codes_header(codes_path)
     # An append cut short leaves fewer codes than the header counts, and the fork's loader
     # aborts the process on a short read.
-    if codes_path.stat().st_size != 8 + n * n_chunks:
+    if not complete:
         raise RuntimeError(f"{codes_path} is incomplete; rebuild the index.")
     return n
+
+
+def _codebook_sha256(index_dir: Path, index_prefix: str) -> str:
+    pivots_path, _, norm_path = pq_paths(index_dir, index_prefix)
+    return hashlib.sha256(pivots_path.read_bytes() + norm_path.read_bytes()).hexdigest()
+
+
+def pq_record(index_dir: Path, index_prefix: str) -> dict:
+    """What the index metadata records about the PQ files, for ``check_pq_codes``."""
+    _, codes_path, _ = pq_paths(index_dir, index_prefix)
+    count, pq_bytes, _ = _codes_header(codes_path)
+    return {
+        "format": PQ_FORMAT,
+        "pq_bytes": pq_bytes,
+        "count": count,
+        "codebook_sha256": _codebook_sha256(index_dir, index_prefix),
+    }
+
+
+def check_pq_codes(
+    index_dir: Path, index_prefix: str, record: Optional[dict], ntotal: int
+) -> Optional[str]:
+    """What is wrong with the PQ files for a graph of ``ntotal`` nodes, in plain words, or None
+    if they can be used.
+
+    LEANN 0.3.9 and earlier ignore the PQ files and keep the metadata's record unchanged when
+    they add passages, so the record and the graph's size are what reveal codes left behind.
+    """
+    if not record:
+        return (
+            "the metadata of this index does not record its PQ codes, so they cannot be checked "
+            "against the graph"
+        )
+    if record.get("format") != PQ_FORMAT:
+        return (
+            f"the PQ codes of this index are in format {record.get('format')}, and this version "
+            f"of LEANN reads format {PQ_FORMAT}"
+        )
+    for path in pq_paths(index_dir, index_prefix):
+        if not path.exists():
+            return f"the PQ file {path.name} of this index is missing"
+    _, codes_path, _ = pq_paths(index_dir, index_prefix)
+    count, pq_bytes, complete = _codes_header(codes_path)
+    if not complete:
+        return f"the PQ codes file {codes_path.name} of this index is incomplete"
+    if pq_bytes != record.get("pq_bytes"):
+        return (
+            f"the PQ codes of this index have {pq_bytes} bytes each, and its metadata records "
+            f"{record.get('pq_bytes')}"
+        )
+    if not (count == record.get("count") == ntotal):
+        problem = (
+            f"the PQ codes of this index no longer match it: the codes file holds {count} codes, "
+            f"the metadata records {record.get('count')}, and the graph has {ntotal} passages"
+        )
+        if count == record.get("count") < ntotal:
+            problem += " (passages were added without codes, for example by LEANN 0.3.9)"
+        return problem
+    if _codebook_sha256(index_dir, index_prefix) != record.get("codebook_sha256"):
+        return (
+            "the PQ codebook of this index is not the one its metadata records, so its codes "
+            "may have been encoded with another codebook"
+        )
+    return None

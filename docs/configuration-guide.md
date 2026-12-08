@@ -448,6 +448,7 @@ promising ones.
 - Stores a PQ code of this many bytes per passage next to the index; without it the index and
   every search stay as they were
 - 32 bytes is 1% of a 768-dimensional float32 embedding
+- Passages added by LEANN 0.3.9 or earlier get no codes; `--prune-ratio` then needs a rebuild
 
 **`--prune-ratio`** (query time; needs an index built with `--pq-bytes`)
 - Skips recomputing about this share of candidate neighbors, the ones with the worst PQ

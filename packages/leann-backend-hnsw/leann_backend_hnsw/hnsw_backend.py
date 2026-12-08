@@ -16,9 +16,14 @@ from leann.registry import register_backend
 from leann.searcher_base import BaseSearcher
 
 from .convert_to_csr import convert_hnsw_graph_to_csr, prune_hnsw_embeddings_inplace
-from .pq_codes import count_pq_codes, pq_paths, write_pq_files
+from .pq_codes import check_pq_codes, pq_paths, write_pq_files
 
 logger = logging.getLogger(__name__)
+
+PRUNE_REMEDY = (
+    "Rebuild the index with --pq-bytes N (`leann build <name> --docs <folders> --pq-bytes N "
+    "--force`, or pq_bytes=N in LeannBuilder), or set prune_ratio=0."
+)
 
 
 def get_metric_map():
@@ -192,16 +197,33 @@ class HNSWSearcher(BaseSearcher):
 
         self._index = faiss.read_index(str(index_file), faiss.IO_FLAG_MMAP, hnsw_config)
 
-        self.has_pq_codes = bool(backend_meta_kwargs.get("pq_bytes"))
-        if self.has_pq_codes:
-            pivots_file, codes_file, _ = pq_paths(self.index_dir, self.index_path.stem)
-            if count_pq_codes(codes_file) != self._index.ntotal:
-                raise RuntimeError(
-                    f"{codes_file} does not hold one PQ code per passage of {index_file}; "
-                    "rebuild the index."
+        # Why prune_ratio cannot be used on this index, or None when its PQ codes are loaded.
+        self.pq_codes_problem: Optional[str] = (
+            "prune_ratio requires an index built with --pq-bytes N, and this index was built "
+            "without PQ codes"
+        )
+        if backend_meta_kwargs.get("pq_bytes"):
+            stem = self.index_path.stem
+            problem = check_pq_codes(
+                self.index_dir, stem, self.meta.get("pq_codes"), self._index.ntotal
+            )
+            if problem is None:
+                pivots_file, codes_file, _ = pq_paths(self.index_dir, stem)
+                if not self._index.hnsw.load_pq_pruning_data(str(pivots_file), str(codes_file)):
+                    problem = (
+                        f"faiss could not load the PQ codebook {pivots_file.name} of this index"
+                    )
+            self.pq_codes_problem = None
+            if problem is not None:
+                self.pq_codes_problem = (
+                    f"prune_ratio requires PQ codes that match the index, and {problem}"
                 )
-            if not self._index.hnsw.load_pq_pruning_data(str(pivots_file), str(codes_file)):
-                raise RuntimeError(f"Could not load the PQ codes in {pivots_file}.")
+                logger.warning(
+                    "%s: %s; plain search works, and prune_ratio > 0 is refused until the index "
+                    "is rebuilt with --pq-bytes N.",
+                    index_file,
+                    problem,
+                )
 
         # Load ID map if available
         self._id_map: list[str] = []
@@ -249,11 +271,8 @@ class HNSWSearcher(BaseSearcher):
         """
         from . import faiss  # type: ignore
 
-        if prune_ratio > 0 and not self.has_pq_codes:
-            raise ValueError(
-                "prune_ratio needs PQ codes, and this index was built without them. Rebuild it "
-                "with pq_bytes (leann build --pq-bytes N) to use two-level search."
-            )
+        if prune_ratio > 0 and self.pq_codes_problem is not None:
+            raise ValueError(f"{self.pq_codes_problem}. {PRUNE_REMEDY}")
         if not recompute_embeddings and self.is_pruned:
             raise RuntimeError(
                 "Recompute is required for pruned/compact HNSW index. "

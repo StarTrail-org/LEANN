@@ -742,6 +742,10 @@ class LeannBuilder:
             is_recompute = self.backend_kwargs.get("is_recompute", True)
             meta_data["is_compact"] = is_compact
             meta_data["is_pruned"] = bool(is_recompute)
+            if self.backend_kwargs.get("pq_bytes"):
+                from leann_backend_hnsw.pq_codes import pq_record
+
+                meta_data["pq_codes"] = pq_record(index_dir, Path(index_path).stem)
 
         if self.prebuild_bm25:
             self._build_bm25_fts5(index_dir, index_name)
@@ -895,6 +899,10 @@ class LeannBuilder:
             is_recompute = self.backend_kwargs.get("is_recompute", True)
             meta_data["is_compact"] = is_compact
             meta_data["is_pruned"] = bool(is_recompute)
+            if self.backend_kwargs.get("pq_bytes"):
+                from leann_backend_hnsw.pq_codes import pq_record
+
+                meta_data["pq_codes"] = pq_record(index_dir, Path(index_path).stem)
 
         with open(leann_meta_path, "w", encoding="utf-8") as f:
             json.dump(meta_data, f, indent=2)
@@ -1030,6 +1038,17 @@ class LeannBuilder:
             if index_is_compact:
                 raise ValueError(
                     "Compact HNSW indices do not support in-place updates. Rebuild required."
+                )
+            # New passages are encoded with the stored codebook, whose size cannot change.
+            stored_pq_bytes = meta_backend_kwargs.get("pq_bytes")
+            requested_pq_bytes = self.backend_kwargs.get("pq_bytes")
+            if requested_pq_bytes and requested_pq_bytes != stored_pq_bytes:
+                stored = f"{stored_pq_bytes}-byte PQ codes" if stored_pq_bytes else "no PQ codes"
+                raise ValueError(
+                    f"This index has {stored}, so it cannot be updated with "
+                    f"pq_bytes={requested_pq_bytes}. Update it without pq_bytes, or rebuild it "
+                    f"with --pq-bytes {requested_pq_bytes} (`leann build <name> --docs <folders> "
+                    f"--pq-bytes {requested_pq_bytes} --force`)."
                 )
 
         distance_metric = meta_backend_kwargs.get(
@@ -1219,6 +1238,17 @@ class LeannBuilder:
             chunk["id"] = new_id
             label_ids.append(new_id)
 
+        # Codes are added only to codes this index can use (LEANN 0.3.9 adds passages without
+        # codes and leaves the metadata's record of them unchanged).
+        append_codes = False
+        if meta_backend_kwargs.get("pq_bytes"):
+            from leann_backend_hnsw.pq_codes import check_pq_codes
+
+            pq_problem = check_pq_codes(index_dir, index_prefix, meta.get("pq_codes"), index.ntotal)
+            append_codes = pq_problem is None
+            if pq_problem is not None:
+                logger.warning("No PQ codes are added for the new passages: %s.", pq_problem)
+
         # Append passages/offsets before we attempt index.add so the ZMQ server
         # can resolve newly assigned IDs during recompute. Keep rollback hooks
         # so we can restore files if the update fails mid-way.
@@ -1288,11 +1318,14 @@ class LeannBuilder:
                         index.add(1, faiss.swig_ptr(embeddings[i : i + 1]))
                 else:
                     index.add(embeddings.shape[0], faiss.swig_ptr(embeddings))
-                faiss.write_index(index, str(index_file))
-                if meta_backend_kwargs.get("pq_bytes"):
+                if append_codes:
                     from leann_backend_hnsw.pq_codes import append_pq_codes
 
-                    append_pq_codes(index_dir, index_prefix, embeddings)
+                    # Before the graph is written, so that a failure here leaves the old graph
+                    # for the rollback below; the metadata's count is written last.
+                    count = append_pq_codes(index_dir, index_prefix, embeddings)
+                    meta["pq_codes"]["count"] = count
+                faiss.write_index(index, str(index_file))
             finally:
                 if server_started and server_manager is not None:
                     server_manager.stop_server()
