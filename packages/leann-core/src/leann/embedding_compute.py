@@ -95,7 +95,7 @@ def get_model_token_limit(
         # Try LM Studio SDK discovery
         if "1234" in base_url or "lmstudio" in base_url.lower() or "lm.studio" in base_url.lower():
             # Convert HTTP to WebSocket URL
-            ws_url = base_url.replace("https://", "wss://").replace("http://", "ws://")
+            ws_url = base_url.rstrip("/").replace("https://", "wss://").replace("http://", "ws://")
             # Remove /v1 suffix if present
             if ws_url.endswith("/v1"):
                 ws_url = ws_url[:-3]
@@ -165,7 +165,12 @@ def truncate_to_token_limit(texts: list[str], token_limit: int) -> list[str]:
     max_original_length = 0
 
     for i, text in enumerate(texts):
-        tokens = enc.encode(text)
+        # Encode literal special-token spellings (e.g. "<|endoftext|>") as
+        # ordinary text: tiktoken defaults to disallowed_special="all", which
+        # raises ValueError on such spellings and would abort the whole
+        # embedding batch. The chunking side already passes
+        # disallowed_special=() (see chunking_utils.py).
+        tokens = enc.encode(text, disallowed_special=())
         original_length = len(tokens)
 
         if original_length <= token_limit:
@@ -245,8 +250,12 @@ def _query_ollama_context_limit(model_name: str, base_url: str) -> Optional[int]
     try:
         import requests
 
+        ollama_base = base_url.rstrip("/")
+        if ollama_base.endswith("/v1"):
+            ollama_base = ollama_base[:-3]
+
         response = requests.post(
-            f"{base_url}/api/show",
+            f"{ollama_base}/api/show",
             json={"name": model_name},
             timeout=5,
         )
@@ -987,7 +996,7 @@ def compute_embeddings_openai(
         texts = [f"{prompt_template}{text}" for text in texts]
 
     # Query token limit and apply truncation
-    token_limit = get_model_token_limit(model_name, base_url=effective_base_url)
+    token_limit = get_model_token_limit(model_name, base_url=resolved_base_url)
     logger.info(f"Using token limit: {token_limit} for model '{model_name}'")
     texts = truncate_to_token_limit(texts, token_limit)
 
@@ -1526,12 +1535,21 @@ def compute_embeddings_gemini(
         batch_texts = texts[i : i + max_batch_size]
 
         try:
-            # Use the embed_content method from the new Google GenAI SDK
+            # One Content per text: gemini-embedding-2 aggregates a plain list of
+            # strings into a single embedding instead of one per input.
             response = client.models.embed_content(
                 model=model_name,
-                contents=batch_texts,
+                contents=[
+                    genai.types.Content(parts=[genai.types.Part(text=text)]) for text in batch_texts
+                ],
                 config=genai.types.EmbedContentConfig(task_type=task_type),
             )
+
+            if len(response.embeddings) != len(batch_texts):
+                raise RuntimeError(
+                    f"Gemini API returned {len(response.embeddings)} embedding(s) "
+                    f"for {len(batch_texts)} input(s)"
+                )
 
             # Extract embeddings from response
             for embedding_data in response.embeddings:

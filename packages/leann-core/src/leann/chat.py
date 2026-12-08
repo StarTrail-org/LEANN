@@ -630,13 +630,17 @@ class HFChat(LLMInterface):
         # Load tokenizer and model with timeout protection
         try:
             import signal
+            import threading
 
             def timeout_handler(signum, frame):
                 raise TimeoutError("Model download/loading timed out")
 
-            # Set timeout for model loading (60 seconds)
-            old_handler = signal.signal(signal.SIGALRM, timeout_handler)
-            signal.alarm(60)
+            # Set timeout for model loading (60 seconds). Signal handlers can only
+            # be installed from the main thread, so other threads load without it.
+            use_alarm = threading.current_thread() is threading.main_thread()
+            if use_alarm:
+                old_handler = signal.signal(signal.SIGALRM, timeout_handler)
+                signal.alarm(60)
 
             try:
                 logger.info(f"Loading tokenizer for {model_name}...")
@@ -663,8 +667,9 @@ class HFChat(LLMInterface):
                 )
                 logger.info(f"Successfully loaded {model_name}")
             finally:
-                signal.alarm(0)  # Cancel the alarm
-                signal.signal(signal.SIGALRM, old_handler)  # Restore old handler
+                if use_alarm:
+                    signal.alarm(0)  # Cancel the alarm
+                    signal.signal(signal.SIGALRM, old_handler)  # Restore old handler
 
         except TimeoutError:
             logger.error(f"Model loading timed out for {model_name}")
@@ -848,8 +853,8 @@ class OpenAIChat(LLMInterface):
 
         # Handle max_tokens vs max_completion_tokens based on model
         max_tokens = kwargs.get("max_tokens", 1000)
-        if "o3" in self.model or "o4" in self.model or "o1" in self.model:
-            # o-series models use max_completion_tokens
+        if any(name in self.model for name in ("o1", "o3", "o4", "gpt-5")):
+            # o-series and GPT-5 models use max_completion_tokens
             params["max_completion_tokens"] = max_tokens
             params["temperature"] = 1.0
         else:
@@ -882,7 +887,7 @@ class OpenAIChat(LLMInterface):
             _report_token_usage(response.usage, print)
             if response.choices[0].finish_reason == "length":
                 print("The query is exceeding the maximum allowed number of tokens")
-            return response.choices[0].message.content.strip()
+            return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with OpenAI: {e}")
             return f"Error: Could not get a response from OpenAI. Details: {e}"
@@ -1027,7 +1032,7 @@ class MiniMaxChat(LLMInterface):
             _report_token_usage(response.usage, print)
             if response.choices[0].finish_reason == "length":
                 print("The query is exceeding the maximum allowed number of tokens")
-            return response.choices[0].message.content.strip()
+            return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with MiniMax: {e}")
             return f"Error: Could not get a response from MiniMax. Details: {e}"
@@ -1095,7 +1100,7 @@ class NovitaChat(LLMInterface):
             _report_token_usage(response.usage, logger.info)
             if response.choices[0].finish_reason == "length":
                 logger.warning("The query is exceeding the maximum allowed number of tokens")
-            return response.choices[0].message.content.strip()
+            return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with Novita: {e}")
             return f"Error: Could not get a response from Novita. Details: {e}"
@@ -1152,7 +1157,7 @@ class AtlasCloudChat(LLMInterface):
             _report_token_usage(response.usage, logger.info)
             if response.choices[0].finish_reason == "length":
                 logger.warning("The query is exceeding the maximum allowed number of tokens")
-            return response.choices[0].message.content.strip()
+            return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with Atlas Cloud: {e}")
             return f"Error: Could not get a response from Atlas Cloud. Details: {e}"
@@ -1255,7 +1260,7 @@ class LiteLLMChat(LLMInterface):
             _report_token_usage(response.usage, print)
             if response.choices[0].finish_reason == "length":
                 print("The query is exceeding the maximum allowed number of tokens")
-            return response.choices[0].message.content.strip()
+            return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with LiteLLM: {e}")
             return f"Error: Could not get a response from LiteLLM. Details: {e}"
