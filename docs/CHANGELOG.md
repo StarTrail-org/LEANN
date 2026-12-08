@@ -351,10 +351,14 @@ dropped and the wheel floor moved with it.
 - A removed passage now keeps its graph node, which searches route through but never return (an
   `IDSelectorBitmap` in `SearchParametersHNSW.sel`); the embedding server answers it from the vector
   kept in `<name>.leann.side.npz`. An added passage is kept in the same file and scored exactly at
-  search time. This is the paper's soft deletion and delayed insertion, except that buffered
-  passages are not inserted later: when removed and added passages together pass
-  `LEANN_HNSW_REBUILD_SHARE` (default 0.05) of the graph's nodes, the update rebuilds the graph from
-  the passage store.
+  search time. Removals follow the paper's soft deletion; additions do not follow its delayed
+  insertion: they are never inserted into the graph, and every query scores all of them until the
+  update that rebuilds the graph from the passage store, once removed and added passages together
+  pass `LEANN_HNSW_REBUILD_SHARE` (default 0.05) of the graph's nodes. That cost grows linearly
+  with the buffered passages and needs no recomputation: on the index of LEANN's sources above,
+  with 1, 2.5 and 5% of its 3,589 nodes as buffered additions, the exact scoring took 0.20, 0.22
+  and 0.24 ms per query, and the passages a query recomputes stayed the same (about 830, about
+  20 s per query).
 - The metadata records the side file (`side_state`: counts, the graph's size, its SHA-256) and is
   the update's commit; every file an update writes is replaced whole (written beside, synced,
   renamed), so an update that stops leaves the old index or the new one. A side file that the
