@@ -2699,6 +2699,7 @@ Examples:
         token_limit = get_model_token_limit(
             args.embedding_model,
             base_url=embedding_options.get("host") or embedding_options.get("base_url"),
+            provider=args.embedding_mode,
         )
         capped_doc = cap_chunk_size(doc_chunk_size, token_limit)
         capped_code = cap_chunk_size(code_chunk_size, token_limit)

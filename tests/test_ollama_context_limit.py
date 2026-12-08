@@ -6,6 +6,7 @@ import pytest
 from leann.embedding_compute import (
     _query_ollama_context_limit,
     _token_limit_cache,
+    compute_embeddings_ollama,
     compute_embeddings_openai,
     get_model_token_limit,
 )
@@ -93,3 +94,69 @@ def test_compute_embeddings_openai_passes_resolved_base_url_for_token_limit(monk
         "qwen3-embedding:0.6b",
         base_url="http://127.0.0.1:11434/v1",
     )
+
+
+def test_get_model_token_limit_ollama_provider_queries_non_default_host():
+    """Explicit provider='ollama' must query /api/show even without '11434' or 'ollama' in URL."""
+    with patch(
+        "leann.embedding_compute._query_ollama_context_limit",
+        return_value=32768,
+    ) as mock_query:
+        limit = get_model_token_limit(
+            "qwen3-embedding:0.6b",
+            base_url="http://127.0.0.1:21434",
+            provider="ollama",
+        )
+
+    assert limit == 32768
+    mock_query.assert_called_once_with("qwen3-embedding:0.6b", "http://127.0.0.1:21434")
+
+
+def test_compute_embeddings_ollama_discovers_context_limit_on_non_default_port():
+    """compute_embeddings_ollama must discover context length on non-11434 ports without truncating to 2048."""
+    long_text = "word " * 3000  # >2048 tokens, <32768 tokens
+    captured_inputs: list[str] = []
+
+    def fake_get(url, timeout=None):
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.raise_for_status.return_value = None
+        if url.endswith("/api/version"):
+            resp.json.return_value = {"version": "0.5.0"}
+        elif url.endswith("/api/tags"):
+            resp.json.return_value = {"models": [{"name": "qwen3-embedding:0.6b"}]}
+        else:
+            raise AssertionError(f"Unexpected GET URL: {url}")
+        return resp
+
+    def fake_post(url, json=None, timeout=None):
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.raise_for_status.return_value = None
+        if url == "http://127.0.0.1:21434/api/show":
+            resp.json.return_value = {"model_info": {"qwen3.context_length": 32768}}
+        elif url == "http://127.0.0.1:21434/api/embed":
+            inp = json["input"]
+            if isinstance(inp, list):
+                captured_inputs.extend(inp)
+                resp.json.return_value = {"embeddings": [[0.1, 0.2, 0.3] for _ in inp]}
+            else:
+                resp.json.return_value = {"embeddings": [[0.1, 0.2, 0.3]]}
+        else:
+            raise AssertionError(f"Unexpected URL: {url}")
+        return resp
+
+    with (
+        patch("requests.get", side_effect=fake_get),
+        patch("requests.post", side_effect=fake_post) as mock_post,
+    ):
+        result = compute_embeddings_ollama(
+            texts=[long_text],
+            model_name="qwen3-embedding:0.6b",
+            host="http://127.0.0.1:21434",
+        )
+
+    assert result.shape == (1, 3)
+    called_urls = [call.args[0] for call in mock_post.call_args_list]
+    assert "http://127.0.0.1:21434/api/show" in called_urls
+    assert captured_inputs == [long_text]
