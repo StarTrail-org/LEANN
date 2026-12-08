@@ -330,7 +330,7 @@ Below is a list of base URLs for common providers to get you started.
 | **Jina AI** (Embeddings) | `https://api.jina.ai/v1`                         |
 | **AssetFeed** (Embeddings) | `https://api.assetfeed.com/api/v1/models`        |
 
-> **AssetFeed embeddings:** use model `assetfeed/assetfeed-embed-v1` (dimensions 1024, 512 or 256; up to 64 inputs per request, which LEANN applies automatically). Create a key at [assetfeed.com/api-keys](https://assetfeed.com/api-keys?utm_source=startrail-org-leann&utm_medium=integration) and try the model in the browser at [assetfeed.com/models/embeddings](https://assetfeed.com/models/embeddings?utm_source=startrail-org-leann&utm_medium=integration).
+> **AssetFeed embeddings:** use model `assetfeed/assetfeed-embed-v1.3` (dimensions 768 by default, 512 or 256; up to 64 inputs per request, which LEANN applies automatically). AssetFeed serves its OpenAI-compatible routes under `/api/v1/models`, so the embeddings call goes to `https://api.assetfeed.com/api/v1/models/embeddings`. Create a key at [assetfeed.com/api-keys](https://assetfeed.com/api-keys) and try the model in the browser at [assetfeed.com/models/embeddings](https://assetfeed.com/models/embeddings).
 >
 > **💡 Tip: Separate Embedding Provider**
 >
