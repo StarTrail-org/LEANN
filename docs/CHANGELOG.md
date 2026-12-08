@@ -346,3 +346,11 @@ dropped and the wheel floor moved with it.
   which these reasoning models reject, so the answer was an API error message.
 - `OpenAIChat` now sends them `max_completion_tokens` and `temperature=1.0`, as it already
   does for the o-series. Other models are unchanged.
+
+## 2026-12-08: DiskANN Linux x86_64 wheel builds without a system oneMKL
+
+- The wheel linked oneMKL as `mkl_rt`, which loads the rest of oneMKL at run time, and shipped
+  `libmkl_rt` alone, so DiskANN index builds failed on machines without oneMKL (#448). It now
+  links the static oneMKL archives, as the Windows build does.
+- CI builds and searches a small DiskANN index from the Linux x86_64 wheel with oneMKL off the
+  library path.
