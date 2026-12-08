@@ -635,6 +635,35 @@ jobs:
             retry 5 uv pip install --python "$UV_PY" packages/leann/dist/*.tar.gz
           fi
 
+      - name: Build a DiskANN index without oneMKL on the library path (Linux x86_64)
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        env:
+          OMP_NUM_THREADS: 1
+        run: |
+          # The build steps put oneMKL from /opt/intel on LD_LIBRARY_PATH; users' machines do
+          # not have it. Build and search a tiny index with the installed wheel only (#448).
+          unset LD_LIBRARY_PATH MKLROOT
+          source .venv/bin/activate
+          cd "$RUNNER_TEMP"
+          python - <<'PY'
+          import numpy as np
+          from leann import LeannBuilder, LeannSearcher
+
+          # 300 unit vectors (DiskANN warns below its 256 PQ centroids); PQ training calls BLAS.
+          vecs = np.random.default_rng(0).standard_normal((300, 16)).astype(np.float32)
+          vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)
+          b = LeannBuilder(backend_name="diskann", dimensions=16, is_compact=False, is_recompute=False)
+          for i in range(len(vecs)):
+              b.add_text(f"passage {i}")
+          b.build_index_from_arrays("diskann_check.leann", [str(i) for i in range(len(vecs))], vecs)
+
+          with LeannSearcher("diskann_check.leann", recompute_embeddings=False, enable_warmup=False) as s:
+              labels = s.backend_impl.search(vecs[7:8], top_k=3)["labels"][0]
+
+          assert labels[0] == "7", labels
+          print("diskann wheel check ok")
+          PY
+
       - name: Run tests with pytest
         env:
           CI: true
