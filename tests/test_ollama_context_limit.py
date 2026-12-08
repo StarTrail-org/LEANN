@@ -136,6 +136,7 @@ def test_compute_embeddings_ollama_discovers_context_limit_on_non_default_port()
         if url == "http://127.0.0.1:21434/api/show":
             resp.json.return_value = {"model_info": {"qwen3.context_length": 32768}}
         elif url == "http://127.0.0.1:21434/api/embed":
+            assert json is not None
             inp = json["input"]
             if isinstance(inp, list):
                 captured_inputs.extend(inp)
