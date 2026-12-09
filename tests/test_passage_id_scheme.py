@@ -115,3 +115,72 @@ def test_migrate_ids_rewrites_passages_offsets_idmap_meta_and_bm25(tmp_path, mon
     finally:
         migrated_bm25.close()
     assert [result.id for result in bm25_results] == [expected_ids[0]]
+
+
+def test_existing_index_backend_name_reads_meta(tmp_path):
+    cli = LeannCLI()
+    index_path = tmp_path / "idx.leann"
+    assert cli._existing_index_backend_name(str(index_path)) is None
+
+    meta_path = tmp_path / "idx.leann.meta.json"
+    meta_path.write_text(json.dumps({"backend_name": "ivf"}), encoding="utf-8")
+    assert cli._existing_index_backend_name(str(index_path)) == "ivf"
+
+
+def test_incremental_builder_uses_existing_index_backend(tmp_path):
+    """Regression: `leann build` rerun without --backend-name must update an
+    IVF index as IVF, not fail on the parser-default hnsw mismatch."""
+    cli = LeannCLI()
+    cli.indexes_dir = tmp_path / ".leann" / "indexes"
+    index_dir = cli.indexes_dir / "sample"
+    index_dir.mkdir(parents=True)
+    (index_dir / "documents.leann.meta.json").write_text(
+        json.dumps({"backend_name": "ivf"}), encoding="utf-8"
+    )
+
+    args = SimpleNamespace(
+        index_name="sample",
+        backend_name="hnsw",  # parser default — must be overridden by meta
+        id_scheme=None,
+        embedding_model="dummy",
+        embedding_mode="sentence-transformers",
+        embedding_host=None,
+        embedding_api_base=None,
+        embedding_api_key=None,
+        query_prompt_template=None,
+        embedding_prompt_template=None,
+        embedding_batch_size=None,
+        graph_degree=None,
+        complexity=None,
+        num_threads=None,
+        compact=False,
+        recompute=True,
+    )
+    builder = cli._make_incremental_builder(args)
+    assert builder.backend_name == "ivf"
+
+
+def test_build_index_rejects_duplicate_content_hash_ids(tmp_path):
+    """Two chunks with identical text under content-hash produce the same ID;
+    building must fail loudly instead of silently dropping a passage."""
+    from unittest.mock import patch
+
+    import leann.api as api
+    import numpy as np
+    import pytest
+    from leann.api import LeannBuilder
+
+    def _embed(texts, *a, **k):
+        return np.stack(
+            [
+                np.random.default_rng(abs(hash(t)) % (2**32)).standard_normal(8).astype(np.float32)
+                for t in texts
+            ]
+        )
+
+    builder = LeannBuilder(backend_name="hnsw", dimensions=8, passage_id_scheme="content-hash")
+    builder.add_text("identical text")
+    builder.add_text("identical text")
+    with patch.object(api, "compute_embeddings", side_effect=_embed):
+        with pytest.raises(ValueError, match="Duplicate passage ID"):
+            builder.build_index(str(tmp_path / "dup.leann"))

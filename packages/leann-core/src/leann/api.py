@@ -8,6 +8,7 @@ import logging
 import os
 import pickle
 import re
+import threading
 import time
 import warnings
 from abc import ABC, abstractmethod
@@ -105,6 +106,18 @@ def _fts5_cjk_query(query: str) -> str:
         else:
             terms.append(f'"{token}"')
     return " OR ".join(terms)
+
+
+def _vector_scores_are_distances(backend_name: str, distance_metric: str | None) -> bool:
+    """Whether a backend's returned 'distances' are lower-is-better.
+
+    faiss (HNSW/IVF) and DiskANN return raw inner product for the
+    inner-product metrics ("mips"/"cosine") — higher is better — but L2
+    distance for "l2". flashlib* backends always return kneighbors L2
+    distance regardless of the configured metric.
+    """
+    metric = (distance_metric or "mips").lower()
+    return metric == "l2" or backend_name.startswith("flashlib")
 
 
 def get_registered_backends() -> list[str]:
@@ -392,12 +405,18 @@ class Fts5BM25Index(BM25Index):
         self._db_path = db_path
         self._conn: Optional[Any] = None
         self._cjk_ngrams = cjk_ngrams
+        # One shared connection is not safe for concurrent cursors on every
+        # sqlite3 build; serialize access so search() stays thread-safe.
+        self._lock = threading.Lock()
 
     def _connect(self):
         import sqlite3
 
         if self._conn is None:
-            self._conn = sqlite3.connect(self._db_path)
+            # search() is read-only; the connection is shared across threads
+            # (concurrent LeannSearcher.search calls), so it must not be
+            # bound to the creating thread.
+            self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
             if self._cjk_ngrams is None:
                 self._cjk_ngrams = bool(self._conn.execute("PRAGMA user_version").fetchone()[0])
         return self._conn
@@ -432,48 +451,53 @@ class Fts5BM25Index(BM25Index):
 
     def update(self, remove_ids: list[str], documents: list[dict[str, Any]]) -> None:
         """Delete passages by ID and insert new ones, tokenized the way fit() chose."""
-        conn = self._connect()
-        conn.executemany("DELETE FROM bm25_passages WHERE id = ?", ((pid,) for pid in remove_ids))
-        conn.executemany(
-            "INSERT INTO bm25_passages(id, text) VALUES (?, ?)",
-            (
+        with self._lock:
+            conn = self._connect()
+            conn.executemany(
+                "DELETE FROM bm25_passages WHERE id = ?", ((pid,) for pid in remove_ids)
+            )
+            conn.executemany(
+                "INSERT INTO bm25_passages(id, text) VALUES (?, ?)",
                 (
-                    d["id"],
-                    _CJK_RUN.sub(_fts5_cjk_ngrams, d.get("text", ""))
-                    if self._cjk_ngrams
-                    else d.get("text", ""),
-                )
-                for d in documents
-            ),
-        )
-        conn.commit()
+                    (
+                        d["id"],
+                        _CJK_RUN.sub(_fts5_cjk_ngrams, d.get("text", ""))
+                        if self._cjk_ngrams
+                        else d.get("text", ""),
+                    )
+                    for d in documents
+                ),
+            )
+            conn.commit()
 
     def search(self, query: str, top_k: int = 5) -> list["SearchResult"]:
         # Expand CJK terms to the same n-grams used at index time. Older
         # databases retain their legacy query behaviour via PRAGMA user_version.
-        conn = self._connect()
-        if self._cjk_ngrams:
-            fts5_query = _fts5_cjk_query(query)
-        else:
-            terms = re.sub(r"[^\w\s]", "", query).lower().split()
-            fts5_query = " OR ".join(terms)
-        if not fts5_query:
-            return []
-        rows = conn.execute(
-            "SELECT id, -bm25(bm25_passages) AS score "
-            "FROM bm25_passages WHERE bm25_passages MATCH ? "
-            "ORDER BY score DESC LIMIT ?",
-            (fts5_query, top_k),
-        ).fetchall()
+        with self._lock:
+            conn = self._connect()
+            if self._cjk_ngrams:
+                fts5_query = _fts5_cjk_query(query)
+            else:
+                terms = re.sub(r"[^\w\s]", "", query).lower().split()
+                fts5_query = " OR ".join(terms)
+            if not fts5_query:
+                return []
+            rows = conn.execute(
+                "SELECT id, -bm25(bm25_passages) AS score "
+                "FROM bm25_passages WHERE bm25_passages MATCH ? "
+                "ORDER BY score DESC LIMIT ?",
+                (fts5_query, top_k),
+            ).fetchall()
         return [
             SearchResult(id=doc_id, score=float(score), text="", metadata={})
             for doc_id, score in rows
         ]
 
     def close(self) -> None:
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
 
 
 class LeannBuilder:
@@ -645,6 +669,18 @@ class LeannBuilder:
             self.chunks = valid_chunks
             if not self.chunks:
                 raise ValueError("All provided chunks are empty or invalid. Nothing to index.")
+        seen_ids: set[str] = set()
+        for chunk in valid_chunks:
+            chunk_id = chunk.get("id")
+            if chunk_id is None:
+                continue
+            if chunk_id in seen_ids:
+                raise ValueError(
+                    f"Duplicate passage ID {chunk_id!r}: two chunks produced the same ID "
+                    f"(content-hash scheme with identical texts, or colliding explicit "
+                    f"IDs). Remove duplicates before building."
+                )
+            seen_ids.add(chunk_id)
         if self.dimensions is None:
             self.dimensions = len(
                 compute_embeddings(
@@ -654,6 +690,20 @@ class LeannBuilder:
                     use_server=False,
                     provider_options=self.embedding_options,
                 )[0]
+            )
+        texts_to_embed = [c["text"] for c in self.chunks]
+        embeddings = compute_embeddings(
+            texts_to_embed,
+            self.embedding_model,
+            self.embedding_mode,
+            use_server=False,
+            is_build=True,
+            provider_options=self.embedding_options,
+        )
+        # Check before writing, so a rejected build leaves any existing index untouched
+        if self.dimensions != embeddings.shape[1]:
+            raise ValueError(
+                f"Dimension mismatch: expected {self.dimensions}, got {embeddings.shape[1]}"
             )
         path = Path(index_path)
         index_dir = path.parent
@@ -685,15 +735,6 @@ class LeannBuilder:
                 offset_map[chunk["id"]] = offset
         with open(offset_file, "wb") as f:
             pickle.dump(offset_map, f)
-        texts_to_embed = [c["text"] for c in self.chunks]
-        embeddings = compute_embeddings(
-            texts_to_embed,
-            self.embedding_model,
-            self.embedding_mode,
-            use_server=False,
-            is_build=True,
-            provider_options=self.embedding_options,
-        )
         string_ids = [chunk["id"] for chunk in self.chunks]
         # Persist ID map alongside index so backends that return integer labels can remap to passage IDs
         try:
@@ -1068,6 +1109,19 @@ class LeannBuilder:
             self._update_bm25(meta, index_dir, removed_ids, [])
             self.chunks.clear()
             return
+
+        # IDs kept by this batch (explicit or already assigned) count as taken
+        # for the positional fill below — otherwise a positional chunk can be
+        # stamped with an ID an explicit chunk in the same batch already claimed.
+        claimed_ids: set[str] = set()
+        for chunk in valid_chunks:
+            cid = chunk["id"]
+            if cid is None:
+                continue
+            if cid in claimed_ids:
+                raise ValueError(f"Passage ID '{cid}' is used by multiple new chunks.")
+            claimed_ids.add(cid)
+        existing_ids |= claimed_ids
 
         next_id = 0
         for chunk in valid_chunks:
@@ -1587,10 +1641,18 @@ class LeannSearcher:
             bm25_weight = 1.0 - vector_weight
             bm25_results = self._bm25_search(query, top_k)
             hybrid_scores: dict[str, float] = {}
+            # Vector scores are similarities for inner-product metrics but
+            # distances for L2 (and always for flashlib*), so distance scores
+            # must be negated before fusion — fusion assumes higher-is-better.
+            vector_is_distance = _vector_scores_are_distances(
+                str(self.meta_data.get("backend_name", "")),
+                (self.meta_data.get("backend_kwargs") or {}).get("distance_metric"),
+            )
+            vector_sign = -1.0 if vector_is_distance else 1.0
             # Add vector search scores (weighted by vector_weight)
             if "labels" in results and "distances" in results:
                 for doc_id, score in zip(results["labels"][0], results["distances"][0]):
-                    hybrid_scores[doc_id] = vector_weight * score
+                    hybrid_scores[doc_id] = vector_weight * vector_sign * score
             # Add BM25 scores (weighted by bm25_weight)
             for bm25_result in bm25_results:
                 doc_id = bm25_result.id

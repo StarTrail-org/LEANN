@@ -249,6 +249,35 @@ class TestPromptTemplatePrepending:
         assert batch_sizes == [10, 10, 5]
         assert result.shape[0] == 25
 
+    def test_assetfeed_openai_compat_caps_batch_size_to_64(
+        self, mock_openai_module, mock_openai_client
+    ):
+        texts = [f"Doc {i}" for i in range(150)]
+        provider_options = {"base_url": "https://api.assetfeed.com/api/v1/models"}
+
+        mock_response = Mock()
+        mock_response.data = [Mock(embedding=[0.1, 0.2, 0.3]) for _ in range(64)]
+        mock_response_tail = Mock()
+        mock_response_tail.data = [Mock(embedding=[0.1, 0.2, 0.3]) for _ in range(22)]
+        mock_openai_client.embeddings.create.side_effect = [
+            mock_response,
+            mock_response,
+            mock_response_tail,
+        ]
+
+        result = compute_embeddings_openai(
+            texts=texts,
+            model_name="assetfeed/assetfeed-embed-v1",
+            provider_options=provider_options,
+        )
+
+        batch_sizes = [
+            len(call.kwargs["input"])
+            for call in mock_openai_client.embeddings.create.call_args_list
+        ]
+        assert batch_sizes == [64, 64, 22]
+        assert result.shape[0] == 150
+
     def test_prompt_template_with_special_characters(self, mock_openai_module, mock_openai_client):
         """Verify template with special characters is handled correctly.
 

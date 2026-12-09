@@ -340,6 +340,20 @@ dropped and the wheel floor moved with it.
   unreadable file stays a tracked path and never triggers the removal — only a tracked set
   that is genuinely empty does.
 
+## 2026-11-27: WeChat indexing keeps colons in message bodies
+
+- The `WeChatHistoryReader` in `apps/history_data/wechat_history.py` — the copy that
+  `leann index-wechat` and `apps/wechat_rag.py` import — still stripped any leading `word:`
+  prefix from message content. Any caller that resolved an export directory indexed
+  `Reminder: buy milk tomorrow` as `buy milk tomorrow`, `10:30 meeting at noon` as
+  `30 meeting at noon`, and turned `Note:` into the empty string, so `_is_text_message`
+  dropped the message entirely.
+- #465 fixed this strip only in the unimported duplicate `WeChatHistoryReader` inside
+  `packages/leann-core/src/leann/readers.py` (the 2026-11-17 entry above describes that copy,
+  which no code imports), and the regression test loaded that copy by path, so it stayed
+  green while the shipped reader stayed broken.
+- The live reader now strips only a `wxid_…:` prefix, the duplicate class is deleted, and the
+  test imports the reader that both entry points construct.
 ## 2026-11-28: OpenAI provider works with GPT-5 models
 
 - `leann ask --llm openai` with a `gpt-5*` model sent `max_tokens` and `temperature=0.7`,
@@ -347,15 +361,9 @@ dropped and the wheel floor moved with it.
 - `OpenAIChat` now sends them `max_completion_tokens` and `temperature=1.0`, as it already
   does for the o-series. Other models are unchanged.
 
-## 2026-12-01: CLI commands show library warnings without `-v`
+## 2026-12-08: `--thinking-budget` applies to GPT-5 models
 
-- Without `-v`, the CLI runs build, search, ask and the other heavy commands with fd 2
-  pointed at devnull, to hide FAISS and HNSW output. Logging handlers keep the stream they
-  were created with, and the old `sys.stderr` writes to fd 2, so every warning and error
-  logged during those commands was dropped: the IVF warning about a capped list count, or
-  why `leann ask` could not reach Ollama.
-- Those handlers now write to the real stderr while native output stays hidden.
-- `leann search`, `leann ask` and `LeannChat.ask()` passed `recompute_embeddings` to
-  `LeannSearcher.search()`, which is deprecated and logs a warning, so each search would
-  have printed it. They now set it on the searcher instead. `LeannChat.ask()` defaults to
-  `None`, so it uses the searcher's setting rather than forcing `True`.
+- `leann ask --llm openai` with a `gpt-5*` model dropped `--thinking-budget` and only logged a
+  warning that the model may not support reasoning.
+- `OpenAIChat` now sends `reasoning_effort` to GPT-5 reasoning models, as it already does for
+  the o-series. The non-reasoning `gpt-5*-chat-latest` variants are unchanged.

@@ -2280,6 +2280,22 @@ Examples:
         except Exception:
             return None
 
+    def _existing_index_backend_name(self, index_path: str) -> Optional[str]:
+        """Return the backend_name recorded in an existing index's meta.json.
+
+        Returns None when the index doesn't exist yet. Incremental updates
+        must rebuild with the SAME backend — the parser default (hnsw) would
+        otherwise mismatch an IVF/DiskANN index and update_index rejects it.
+        """
+        meta_path = Path(index_path).with_suffix(".leann.meta.json")
+        if not meta_path.exists():
+            return None
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                return json.load(f).get("backend_name")
+        except Exception:
+            return None
+
     @staticmethod
     def _backend_build_options(args) -> dict[str, Any]:
         """--graph-degree/--complexity/--num-threads when given; otherwise each backend keeps
@@ -2300,8 +2316,17 @@ Examples:
                 f"Note: --id-scheme={args.id_scheme} ignored — index '{args.index_name}' "
                 f"was built with passage_id_scheme={existing_scheme!r}, keeping that."
             )
+        # Same rule for the backend: an IVF/DiskANN index updated with the
+        # parser-default hnsw builder fails inside update_index every rerun.
+        existing_backend = self._existing_index_backend_name(self.get_index_path(args.index_name))
+        backend_name = existing_backend or args.backend_name
+        if existing_backend and args.backend_name != existing_backend:
+            print(
+                f"Note: --backend-name={args.backend_name} ignored — index '{args.index_name}' "
+                f"was built with backend_name={existing_backend!r}, keeping that."
+            )
         return LeannBuilder(
-            backend_name=args.backend_name,
+            backend_name=backend_name,
             embedding_model=args.embedding_model,
             embedding_mode=args.embedding_mode,
             embedding_options=self._build_embedding_options(args) or None,
@@ -2718,6 +2743,7 @@ Examples:
         token_limit = get_model_token_limit(
             args.embedding_model,
             base_url=embedding_options.get("host") or embedding_options.get("base_url"),
+            provider=args.embedding_mode,
         )
         capped_doc = cap_chunk_size(doc_chunk_size, token_limit)
         capped_code = cap_chunk_size(code_chunk_size, token_limit)
@@ -3498,7 +3524,9 @@ Examples:
         if raw_filters:
             try:
                 metadata_filters = json.loads(raw_filters)
-                if not isinstance(metadata_filters, dict):
+                if not isinstance(metadata_filters, dict) or any(
+                    not isinstance(spec, dict) for spec in metadata_filters.values()
+                ):
                     print(
                         "Error: --metadata-filters must be a JSON object, "
                         'e.g. \'{"chapter": {"<=": 5}}\''
@@ -3740,7 +3768,9 @@ Examples:
         if raw_filters:
             try:
                 metadata_filters = json.loads(raw_filters)
-                if not isinstance(metadata_filters, dict):
+                if not isinstance(metadata_filters, dict) or any(
+                    not isinstance(spec, dict) for spec in metadata_filters.values()
+                ):
                     print(
                         "Error: --metadata-filters must be a JSON object, "
                         'e.g. \'{"chapter": {"<=": 5}}\''
