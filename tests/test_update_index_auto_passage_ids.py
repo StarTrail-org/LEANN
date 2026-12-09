@@ -209,3 +209,20 @@ def test_explicit_and_positional_ids_in_one_batch_cannot_collide(tmp_path, monke
     assert _text_of(index, "0") == "d"
     assert _text_of(index, "1") == "b"
     assert _text_of(index, "2") == "e"
+
+
+def test_hnsw_explicit_and_positional_ids_in_one_batch_cannot_collide(tmp_path):
+    """The same batch on HNSW, where an update numbers new passages against its own set of IDs."""
+    index = tmp_path / "docs.leann"
+    options = {"backend_name": "hnsw", "is_compact": False, "is_recompute": False}
+    _build(index, "abc", **options)
+
+    with patch.object(api, "compute_embeddings", side_effect=_embed):
+        builder = _builder(**options)
+        builder.add_text("d", metadata={"id": "3"})
+        builder.add_text("e")
+        builder.update_index(str(index))
+
+    assert _offset_ids(index) == ["0", "1", "2", "3", "4"]
+    assert _text_of(index, "3") == "d"
+    assert _text_of(index, "4") == "e"

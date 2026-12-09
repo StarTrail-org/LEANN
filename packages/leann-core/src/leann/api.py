@@ -1259,7 +1259,7 @@ class LeannBuilder:
             if cid in claimed_ids:
                 raise ValueError(f"Passage ID '{cid}' is used by multiple new chunks.")
             claimed_ids.add(cid)
-        existing_ids |= claimed_ids
+        taken_ids |= claimed_ids
 
         next_id = 0
         for chunk in valid_chunks:
