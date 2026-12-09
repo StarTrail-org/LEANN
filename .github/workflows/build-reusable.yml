@@ -635,7 +635,7 @@ jobs:
             retry 5 uv pip install --python "$UV_PY" packages/leann/dist/*.tar.gz
           fi
 
-      - name: Build a DiskANN index without oneMKL on the library path (Linux x86_64)
+      - name: Build DiskANN indexes without oneMKL on the library path (Linux x86_64)
         if: runner.os == 'Linux' && runner.arch == 'X64'
         env:
           OMP_NUM_THREADS: 1
@@ -646,6 +646,8 @@ jobs:
           source .venv/bin/activate
           cd "$RUNNER_TEMP"
           python - <<'PY'
+          from pathlib import Path
+
           import numpy as np
           from leann import LeannBuilder, LeannSearcher
 
@@ -661,6 +663,18 @@ jobs:
               labels = s.backend_impl.search(vecs[7:8], top_k=3)["labels"][0]
 
           assert labels[0] == "7", labels
+
+          # is_recompute=True, the CLI default, partitions the graph with the partitioner and
+          # index_relayout tools from the wheel and replaces _disk.index with the partitioned graph.
+          # That graph holds no vectors, so searching it needs the embedding server and a model.
+          b = LeannBuilder(backend_name="diskann", dimensions=16, is_compact=False, is_recompute=True)
+          for i in range(len(vecs)):
+              b.add_text(f"passage {i}")
+          b.build_index_from_arrays("diskann_recompute.leann", [str(i) for i in range(len(vecs))], vecs)
+
+          names = {p.name for p in Path().glob("diskann_recompute_*")}
+          assert {"diskann_recompute_disk_graph.index", "diskann_recompute_partition.bin"} <= names, names
+          assert "diskann_recompute_disk.index" not in names, names
           print("diskann wheel check ok")
           PY
 
