@@ -6,16 +6,15 @@
   (median top score 28.8 on BEIR SciFact, 481 on ArguAna), while an inner product of
   `all-MiniLM-L6-v2` embeddings stays below 1 (median top 0.62 and 0.94). So the weight had no
   say: for every weight from 0.1 to 0.9, the hybrid top 10 was the BM25 top 10, only
-  re-ordered, for all 300 SciFact queries and all 1,000 SciDocs queries. On an L2 index (IVF's
-  default) a nearer passage also got a smaller share, so the vector ranking entered reversed.
-- The weighted sum stays, with each search's scores scaled to [0, 1] first: vector scores from
-  0 for the last passage the search returned to 1 for the first, which treats inner products
-  and L2 distances alike, and BM25 scores divided by the best one (FTS5 scores every match
-  above 0). A passage that one search did not return gets 0 from it. The entries FAISS pads a
-  short list with (label `-1`; IVF returns them once removals have emptied the lists it
-  probes) are skipped, so the last real passage is the 0.
+  re-ordered, for all 300 SciFact queries and all 1,000 SciDocs queries.
+- The weighted sum stays, with each search's scores scaled to [0, 1] first: vector scores,
+  once #538 has negated L2 distances so that higher is better, from 0 for the worst passage
+  the search returned to 1 for the best, and BM25 scores divided by the best one (FTS5 scores
+  every match above 0). A passage that one search did not return gets 0 from it. The entries
+  FAISS pads a short list with (label `-1`; IVF returns them once removals have emptied the
+  lists it probes) are skipped, so the worst real passage is the 0.
 - Both searches now return `max(top_k, min(50, complexity))` passages instead of `top_k`,
-  because a list's last passage scores 0, like a passage the list does not hold. For the
+  because a list's worst passage scores 0, like a passage the list does not hold. For the
   vector search this is the traversal it did before (HNSW already searches
   `max(complexity, k)` candidates; IVF probes `min(complexity, nlist)` lists either way): on
   the default recompute path, each of 20 SciFact queries recomputed the same number of

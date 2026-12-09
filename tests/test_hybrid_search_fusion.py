@@ -2,7 +2,7 @@
 
 The vector backend is a mock that ranks passage 0 first, then 1, 2, ... (as in
 ``test_metadata_filter_topk.py``) and can pad a short list as a FAISS backend does; BM25 is the
-index's real SQLite FTS5 table over the passage texts.
+index's real SQLite FTS5 table over the passage texts. The last test uses a real HNSW index.
 """
 
 from unittest.mock import Mock
@@ -24,7 +24,15 @@ KEYWORD_TEXTS = {
 }
 
 
-def _searcher(tmp_path, monkeypatch, lower_is_better=False, scale=1.0, n_docs=N_DOCS, found=None):
+def _searcher(
+    tmp_path,
+    monkeypatch,
+    lower_is_better=False,
+    scale=1.0,
+    n_docs=N_DOCS,
+    found=None,
+    **backend_kwargs,
+):
     from leann.api import BACKEND_REGISTRY, LeannBuilder, LeannSearcher
 
     backend = Mock()
@@ -33,7 +41,7 @@ def _searcher(tmp_path, monkeypatch, lower_is_better=False, scale=1.0, n_docs=N_
     ids = [f"doc-{i}" for i in range(n_docs)]
     embeddings = np.zeros((n_docs, 2), dtype=np.float32)
 
-    builder = LeannBuilder(backend_name="fusion-test", dimensions=2)
+    builder = LeannBuilder(backend_name="fusion-test", dimensions=2, **backend_kwargs)
     for i in range(n_docs):
         builder.add_text(KEYWORD_TEXTS.get(i, f"filler {i}"), metadata={"group": i % 2})
     builder.build_index_from_arrays(index_path, ids, embeddings)
@@ -144,7 +152,7 @@ def test_l2_index_fuses_like_an_inner_product_index(tmp_path, monkeypatch):
     # Both mocks rank the passages alike; the l2 one returns distances, lower is better.
     with _searcher(tmp_path / "ip", monkeypatch) as inner_product:
         expected = _hybrid_rankings(inner_product)
-    with _searcher(tmp_path / "l2", monkeypatch, lower_is_better=True) as l2:
+    with _searcher(tmp_path / "l2", monkeypatch, lower_is_better=True, distance_metric="l2") as l2:
         assert _hybrid_rankings(l2) == expected
 
 
@@ -191,7 +199,9 @@ def test_top_k_beyond_the_index_returns_every_passage(tmp_path, monkeypatch):
 def test_padded_vector_list_scales_from_its_last_real_passage(tmp_path, monkeypatch):
     # The backend finds 20 passages and pads the list to the 50 asked, as IVF does once removals
     # have emptied the lists it probes; "unicorn" has no BM25 hit.
-    with _searcher(tmp_path, monkeypatch, lower_is_better=True, found=20) as padded:
+    with _searcher(
+        tmp_path, monkeypatch, lower_is_better=True, found=20, distance_metric="l2"
+    ) as padded:
         results = padded.search("unicorn", top_k=20, vector_weight=0.5)
 
     assert _ids(results) == [f"doc-{i}" for i in range(20)]
@@ -224,3 +234,46 @@ def test_filtered_hybrid_search_fills_top_k(searcher):
 
     assert len(results) == 3
     assert all(r.metadata["group"] == 1 for r in results)
+
+
+# Embeddings for the test below, so that it needs no model: the two apples passages are nearest
+# to the query "apples", the quantum passage farthest.
+APPLES_VECTORS = {
+    "apples": [1.0, 0.0, 0.0],
+    "apples are red fruit grown in orchards": [0.9, 0.3, 0.0],
+    "oranges are citrus fruit full of vitamin c": [0.3, 0.9, 0.0],
+    "the quantum chromodynamics of gluon confinement": [0.0, 0.0, 1.0],
+    "apples and oranges are both fruit": [0.8, 0.6, 0.0],
+}
+
+
+def test_l2_hnsw_index_ranks_the_apples_passages_above_the_quantum_one(tmp_path, monkeypatch):
+    # An l2 index returns distances, so fusion that took them as similarities ranked the
+    # farthest passage, the quantum one, first.
+    import leann.api as api
+    import leann.embedding_compute as embedding_compute
+    from leann.api import LeannBuilder, LeannSearcher
+
+    def embed(texts, *args, **kwargs):
+        return np.array([APPLES_VECTORS[text] for text in texts], dtype=np.float32)
+
+    monkeypatch.setattr(api, "compute_embeddings", embed)
+    monkeypatch.setattr(embedding_compute, "compute_embeddings", embed)
+    index_path = str(tmp_path / "apples.leann")
+    builder = LeannBuilder(
+        backend_name="hnsw",
+        dimensions=3,
+        distance_metric="l2",
+        is_compact=False,
+        is_recompute=False,
+    )
+    for text in list(APPLES_VECTORS)[1:]:
+        builder.add_text(text)
+    builder.build_index(index_path)
+
+    with LeannSearcher(index_path, enable_warmup=False, recompute_embeddings=False) as searcher:
+        texts = [r.text for r in searcher.search("apples", top_k=4, vector_weight=0.5)]
+
+    quantum = texts.index("the quantum chromodynamics of gluon confinement")
+    assert texts.index("apples are red fruit grown in orchards") < quantum
+    assert texts.index("apples and oranges are both fruit") < quantum
