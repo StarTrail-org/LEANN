@@ -2022,10 +2022,10 @@ Examples:
 
                 # Use appropriate parser based on file type
                 parser = self.code_parser if is_code_file else self.node_parser
-                nodes = parser.get_nodes_from_documents([doc])
 
-                for node in nodes:
-                    text = node.get_content()
+                # Only the text is embedded, so it gets the whole chunk size
+                # (get_nodes_from_documents would reserve room for the metadata).
+                for text in parser.split_text(doc.get_content()):
                     # For code chunks, trim a partial first line left by overlap
                     # (a valid line starts with digits followed by '|')
                     if is_code_file and text:
