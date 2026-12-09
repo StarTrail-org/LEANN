@@ -1019,32 +1019,56 @@ Examples:
         register_project_directory()
 
     def _build_gitignore_parser(self, docs_dir: str, announce: bool = True):
-        """Build gitignore parser using gitignore-parser library."""
-        from gitignore_parser import parse_gitignore
+        """Build a matcher that applies every .gitignore under docs_dir the way git does."""
+        from gitignore_parser import handle_negation, rule_from_pattern
 
-        # Try to parse the root .gitignore
-        gitignore_path = Path(docs_dir) / ".gitignore"
-
-        if gitignore_path.exists():
-            try:
-                # gitignore-parser automatically handles all subdirectory .gitignore files!
-                matches = parse_gitignore(str(gitignore_path))
-                if announce:
-                    print(f"📋 Loaded .gitignore from {docs_dir} (includes all subdirectories)")
-                return matches
-            except Exception as e:
-                print(f"Warning: Could not parse .gitignore: {e}")
-        elif announce:
-            print("📋 No .gitignore found")
-
-        # Fallback: basic pattern matching for essential files
+        root = Path(docs_dir).resolve()
+        # Fallback when the root has no .gitignore: basic pattern matching for essential files
         essential_patterns = {".git", ".DS_Store", "__pycache__", "node_modules", ".venv", "venv"}
+        use_essential_patterns = not (root / ".gitignore").exists()
+        # parse_gitignore() reads one file, so collect the rules of each .gitignore with its
+        # directory as base: they apply only below it, and a deeper file's rules win.
+        rules_by_dir: dict[Path, list] = {}
+        scopes: dict[Path, tuple[bool, list]] = {}
 
-        def basic_matches(file_path):
-            path_parts = Path(file_path).parts
-            return any(part in essential_patterns for part in path_parts)
+        def scope(directory: Path) -> tuple[bool, list]:
+            """Whether a directory is ignored, and the rules for the paths directly in it."""
+            if directory not in scopes:
+                ignored, rules = False, []
+                if root in directory.parents:
+                    ignored, rules = scope(directory.parent)
+                    # As in git, nothing can re-include a path inside an ignored directory.
+                    ignored = ignored or handle_negation(directory.as_posix(), rules)
+                scopes[directory] = (ignored, rules + rules_by_dir.get(directory, []))
+            return scopes[directory]
 
-        return basic_matches
+        def matches(file_path) -> bool:
+            path = Path(file_path)
+            if use_essential_patterns and any(part in essential_patterns for part in path.parts):
+                return True
+            ignored, rules = scope(path.parent)
+            return ignored or handle_negation(path.as_posix(), rules)
+
+        for dirpath, dirnames, filenames in os.walk(root):
+            current = Path(dirpath)
+            if ".gitignore" in filenames:
+                gitignore_path = current / ".gitignore"
+                try:
+                    lines = gitignore_path.read_text(encoding="utf-8").splitlines()
+                except (OSError, UnicodeDecodeError) as e:
+                    print(f"Warning: Could not parse {gitignore_path}: {e}")
+                else:
+                    rules = [rule_from_pattern(line, base_path=current) for line in lines]
+                    rules_by_dir[current] = [rule for rule in rules if rule]
+            # Like git, read no .gitignore inside a directory that is itself ignored.
+            dirnames[:] = [d for d in dirnames if d != ".git" and not matches(current / d)]
+
+        if announce:
+            if rules_by_dir:
+                print(f"📋 Loaded {len(rules_by_dir)} .gitignore file(s) from {docs_dir}")
+            else:
+                print("📋 No .gitignore found")
+        return matches
 
     def _should_exclude_file(self, file_path: Path, gitignore_matches) -> bool:
         """Check if a file should be excluded using gitignore parser.
@@ -2223,6 +2247,22 @@ Examples:
         except Exception:
             return None
 
+    def _existing_index_backend_name(self, index_path: str) -> Optional[str]:
+        """Return the backend_name recorded in an existing index's meta.json.
+
+        Returns None when the index doesn't exist yet. Incremental updates
+        must rebuild with the SAME backend — the parser default (hnsw) would
+        otherwise mismatch an IVF/DiskANN index and update_index rejects it.
+        """
+        meta_path = Path(index_path).with_suffix(".leann.meta.json")
+        if not meta_path.exists():
+            return None
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                return json.load(f).get("backend_name")
+        except Exception:
+            return None
+
     @staticmethod
     def _backend_build_options(args) -> dict[str, Any]:
         """--graph-degree/--complexity/--num-threads when given; otherwise each backend keeps
@@ -2243,8 +2283,17 @@ Examples:
                 f"Note: --id-scheme={args.id_scheme} ignored — index '{args.index_name}' "
                 f"was built with passage_id_scheme={existing_scheme!r}, keeping that."
             )
+        # Same rule for the backend: an IVF/DiskANN index updated with the
+        # parser-default hnsw builder fails inside update_index every rerun.
+        existing_backend = self._existing_index_backend_name(self.get_index_path(args.index_name))
+        backend_name = existing_backend or args.backend_name
+        if existing_backend and args.backend_name != existing_backend:
+            print(
+                f"Note: --backend-name={args.backend_name} ignored — index '{args.index_name}' "
+                f"was built with backend_name={existing_backend!r}, keeping that."
+            )
         return LeannBuilder(
-            backend_name=args.backend_name,
+            backend_name=backend_name,
             embedding_model=args.embedding_model,
             embedding_mode=args.embedding_mode,
             embedding_options=self._build_embedding_options(args) or None,
@@ -2627,6 +2676,7 @@ Examples:
         token_limit = get_model_token_limit(
             args.embedding_model,
             base_url=embedding_options.get("host") or embedding_options.get("base_url"),
+            provider=args.embedding_mode,
         )
         capped_doc = cap_chunk_size(doc_chunk_size, token_limit)
         capped_code = cap_chunk_size(code_chunk_size, token_limit)
@@ -3396,7 +3446,9 @@ Examples:
         if raw_filters:
             try:
                 metadata_filters = json.loads(raw_filters)
-                if not isinstance(metadata_filters, dict):
+                if not isinstance(metadata_filters, dict) or any(
+                    not isinstance(spec, dict) for spec in metadata_filters.values()
+                ):
                     print(
                         "Error: --metadata-filters must be a JSON object, "
                         'e.g. \'{"chapter": {"<=": 5}}\''
@@ -3638,7 +3690,9 @@ Examples:
         if raw_filters:
             try:
                 metadata_filters = json.loads(raw_filters)
-                if not isinstance(metadata_filters, dict):
+                if not isinstance(metadata_filters, dict) or any(
+                    not isinstance(spec, dict) for spec in metadata_filters.values()
+                ):
                     print(
                         "Error: --metadata-filters must be a JSON object, "
                         'e.g. \'{"chapter": {"<=": 5}}\''

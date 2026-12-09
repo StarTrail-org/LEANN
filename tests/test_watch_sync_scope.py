@@ -125,3 +125,41 @@ def test_gitignore_edits_show_up_as_added_and_removed_files(tmp_path):
     assert added == [str((docs / "secret.txt").resolve())]
     assert removed == [str((docs / "notes.md").resolve())]
     assert modified == []
+
+
+def test_gitignore_in_a_subdirectory_excludes_files_below_it(tmp_path):
+    docs = tmp_path / "docs"
+    (docs / "sub").mkdir(parents=True)
+    (docs / ".gitignore").write_text("build/\n", encoding="utf-8")
+    (docs / "notes.md").write_text("Project notes about glaciers.", encoding="utf-8")
+    (docs / "sub" / ".gitignore").write_text("private.md\n", encoding="utf-8")
+    (docs / "sub" / "private.md").write_text("Private draft, do not index.", encoding="utf-8")
+    (docs / "sub" / "public.md").write_text("Public summary of the draft.", encoding="utf-8")
+    cli = LeannCLI()
+
+    scanned = {chunk["metadata"]["file_path"] for chunk in cli.load_documents([str(docs)])}
+    [fs] = cli._build_synchronizers([str(docs)], tmp_path / "index")
+
+    expected = {str((docs / name).resolve()) for name in ("notes.md", "sub/public.md")}
+    assert {str(Path(p).resolve()) for p in scanned} == expected
+    assert set(fs.generate_file_hashes()) == expected
+
+
+def test_nested_gitignore_rules_take_precedence_as_in_git(tmp_path):
+    """A deeper .gitignore can re-include a file, but not one inside an ignored directory."""
+    docs = tmp_path / "docs"
+    for name in ("notes.txt", "keep/readme.txt", "keep/draft.txt", "build/out.md"):
+        (docs / name).parent.mkdir(parents=True, exist_ok=True)
+        (docs / name).write_text("text", encoding="utf-8")
+    (docs / ".gitignore").write_text("*.txt\nbuild/\n", encoding="utf-8")
+    (docs / "keep" / ".gitignore").write_text("!readme.txt\n", encoding="utf-8")
+    (docs / "build" / ".gitignore").write_text("!out.md\n", encoding="utf-8")
+
+    matches = LeannCLI()._build_gitignore_parser(str(docs), announce=False)
+    ignored = {
+        name
+        for name in ("notes.txt", "keep/readme.txt", "keep/draft.txt", "build/out.md")
+        if matches((docs / name).resolve().as_posix())
+    }
+
+    assert ignored == {"notes.txt", "keep/draft.txt", "build/out.md"}

@@ -119,6 +119,14 @@ class MetadataFilterEngine:
             logger.debug(f"Field '{field_name}' not found in result or metadata")
             return False
 
+        # A per-field spec must be an operator dict, e.g. {"<=": 5}. Anything
+        # else (a bare value such as {"chapter": 5} from --metadata-filters)
+        # has no .items() and used to crash the search with AttributeError.
+        # Treat it as "does not match", like an unknown operator below.
+        if not isinstance(filter_spec, dict):
+            logger.warning(f"Invalid filter spec for field '{field_name}': {filter_spec!r}")
+            return False
+
         # Evaluate each operator in the filter spec
         for operator, expected_value in filter_spec.items():
             if operator not in self.operators:
@@ -222,10 +230,11 @@ class MetadataFilterEngine:
             Result of comparison
         """
         try:
-            # Try to convert both values to numbers for comparison
-            if isinstance(field_value, str) and isinstance(expected_value, str):
-                # Numeric metadata can also be stored as strings. Keep lexical
-                # ordering for dates and other strings that are not numbers.
+            both_strings = isinstance(field_value, str) and isinstance(expected_value, str)
+            mixed_integer = (isinstance(field_value, str) and isinstance(expected_value, int)) or (
+                isinstance(field_value, int) and isinstance(expected_value, str)
+            )
+            if both_strings or mixed_integer:
                 try:
                     field_decimal = Decimal(field_value)
                     expected_decimal = Decimal(expected_value)
@@ -233,7 +242,8 @@ class MetadataFilterEngine:
                         return compare_func(field_decimal, expected_decimal)
                 except InvalidOperation:
                     pass
-                return compare_func(field_value, expected_value)
+                if both_strings:
+                    return compare_func(field_value, expected_value)
 
             # Numeric comparison - attempt to convert to float
             field_num = (
