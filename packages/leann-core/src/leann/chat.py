@@ -547,6 +547,12 @@ class OllamaChat(LLMInterface):
 
         # Handle thinking budget for reasoning models
         options = kwargs.copy()
+        # `timeout` is for the HTTP request, not a model option. None means the default,
+        # so a stalled server can never hang the call forever. The default connects
+        # quickly, but lets slow local models take a long time to answer.
+        timeout = options.pop("timeout", None)
+        if timeout is None:
+            timeout = (10, 600)
         # Ollama calls the output token limit `num_predict` and ignores `max_tokens`
         max_tokens = options.pop("max_tokens", None)
         if max_tokens is not None:
@@ -584,7 +590,7 @@ class OllamaChat(LLMInterface):
         logger.debug(f"Sending request to Ollama: {payload}")
         try:
             logger.info("Sending request to Ollama and waiting for response...")
-            response = requests.post(full_url, data=json.dumps(payload))
+            response = requests.post(full_url, data=json.dumps(payload), timeout=timeout)
             response.raise_for_status()
 
             # The response from Ollama can be a stream of JSON objects, handle this
