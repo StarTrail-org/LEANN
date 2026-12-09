@@ -98,7 +98,9 @@ class WeChatRAG(BaseRAGExample):
         reader = WeChatHistoryReader()
 
         # Find existing exports or create new ones using the centralized method
-        export_dirs = reader.find_or_export_wechat_data(args.export_dir)
+        export_dirs = reader.find_or_export_wechat_data(
+            args.export_dir, force_export=args.force_export
+        )
         if not export_dirs:
             print("Failed to find or export WeChat data. Trying to find any existing exports...")
             # Try to find any existing exports in common locations
