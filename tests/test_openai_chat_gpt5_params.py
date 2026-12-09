@@ -56,3 +56,21 @@ def test_non_reasoning_model_keeps_max_tokens(mock_openai_cls):
     assert params["max_tokens"] == 256
     assert "max_completion_tokens" not in params
     assert params["temperature"] == 0.7
+
+
+@pytest.mark.parametrize("model", ["gpt-5", "gpt-5-mini", "gpt-5.4", "openai/gpt-5.5"])
+@patch("openai.OpenAI")
+def test_gpt5_thinking_budget_sets_reasoning_effort(mock_openai_cls, model):
+    params = _sent_params(mock_openai_cls, model, thinking_budget="high")
+
+    assert params["reasoning_effort"] == "high"
+    assert "thinking_budget" not in params
+
+
+@pytest.mark.parametrize("model", ["gpt-5-chat-latest", "gpt-5.2-chat-latest", "gpt-4o"])
+@patch("openai.OpenAI")
+def test_non_reasoning_model_ignores_thinking_budget(mock_openai_cls, model):
+    params = _sent_params(mock_openai_cls, model, thinking_budget="high")
+
+    assert "reasoning_effort" not in params
+    assert "thinking_budget" not in params

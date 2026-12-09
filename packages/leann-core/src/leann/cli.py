@@ -2699,6 +2699,7 @@ Examples:
         token_limit = get_model_token_limit(
             args.embedding_model,
             base_url=embedding_options.get("host") or embedding_options.get("base_url"),
+            provider=args.embedding_mode,
         )
         capped_doc = cap_chunk_size(doc_chunk_size, token_limit)
         capped_code = cap_chunk_size(code_chunk_size, token_limit)
@@ -3479,7 +3480,9 @@ Examples:
         if raw_filters:
             try:
                 metadata_filters = json.loads(raw_filters)
-                if not isinstance(metadata_filters, dict):
+                if not isinstance(metadata_filters, dict) or any(
+                    not isinstance(spec, dict) for spec in metadata_filters.values()
+                ):
                     print(
                         "Error: --metadata-filters must be a JSON object, "
                         'e.g. \'{"chapter": {"<=": 5}}\''
@@ -3721,7 +3724,9 @@ Examples:
         if raw_filters:
             try:
                 metadata_filters = json.loads(raw_filters)
-                if not isinstance(metadata_filters, dict):
+                if not isinstance(metadata_filters, dict) or any(
+                    not isinstance(spec, dict) for spec in metadata_filters.values()
+                ):
                     print(
                         "Error: --metadata-filters must be a JSON object, "
                         'e.g. \'{"chapter": {"<=": 5}}\''
