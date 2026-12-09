@@ -16,8 +16,14 @@ from leann.registry import register_backend
 from leann.searcher_base import BaseSearcher
 
 from .convert_to_csr import convert_hnsw_graph_to_csr, prune_hnsw_embeddings_inplace
+from .pq_codes import check_pq_codes, pq_paths, write_pq_files
 
 logger = logging.getLogger(__name__)
+
+PRUNE_REMEDY = (
+    "Rebuild the index with --pq-bytes N (`leann build <name> --docs <folders> --pq-bytes N "
+    "--force`, or pq_bytes=N in LeannBuilder), or set prune_ratio=0."
+)
 
 
 def get_metric_map():
@@ -66,6 +72,15 @@ class HNSWBuilder(LeannBackendBuilderInterface):
         )
         self.distance_metric = self.build_params.setdefault("distance_metric", "mips")
         self.dimensions = self.build_params.get("dimensions")
+        self.pq_bytes = self.build_params.get("pq_bytes")
+        if self.pq_bytes and not self.is_recompute:
+            raise ValueError(
+                "pq_bytes only speeds up recompute searches; build with is_recompute=True."
+            )
+        if self.pq_bytes and self.distance_metric.lower() == "l2":
+            # The search normalizes the query before the PQ lookup, which keeps the inner
+            # product's ranking but not the L2 distance's.
+            raise ValueError("pq_bytes supports the mips and cosine metrics, not l2.")
         if not self.is_recompute and self.is_compact:
             # Auto-correct: non-recompute requires non-compact storage for HNSW
             logger.warning(
@@ -96,6 +111,10 @@ class HNSWBuilder(LeannBackendBuilderInterface):
 
         if self.distance_metric.lower() == "cosine":
             data = normalize_l2(data)
+
+        if self.pq_bytes:
+            # Before the graph, the slow step, so that a pq_bytes the data cannot take fails first.
+            write_pq_files(data, index_dir, index_prefix, int(self.pq_bytes))
 
         omp_threads = faiss.omp_get_max_threads()
         if self.num_threads:
@@ -178,6 +197,34 @@ class HNSWSearcher(BaseSearcher):
 
         self._index = faiss.read_index(str(index_file), faiss.IO_FLAG_MMAP, hnsw_config)
 
+        # Why prune_ratio cannot be used on this index, or None when its PQ codes are loaded.
+        self.pq_codes_problem: Optional[str] = (
+            "prune_ratio requires an index built with --pq-bytes N, and this index was built "
+            "without PQ codes"
+        )
+        if backend_meta_kwargs.get("pq_bytes"):
+            stem = self.index_path.stem
+            problem = check_pq_codes(
+                self.index_dir, stem, self.meta.get("pq_codes"), self._index.ntotal
+            )
+            if problem is None:
+                pivots_file, codes_file, _ = pq_paths(self.index_dir, stem)
+                if not self._index.hnsw.load_pq_pruning_data(str(pivots_file), str(codes_file)):
+                    problem = (
+                        f"faiss could not load the PQ codebook {pivots_file.name} of this index"
+                    )
+            self.pq_codes_problem = None
+            if problem is not None:
+                self.pq_codes_problem = (
+                    f"prune_ratio requires PQ codes that match the index, and {problem}"
+                )
+                logger.warning(
+                    "%s: %s; plain search works, and prune_ratio > 0 is refused until the index "
+                    "is rebuilt with --pq-bytes N.",
+                    index_file,
+                    problem,
+                )
+
         # Load ID map if available
         self._id_map: list[str] = []
         try:
@@ -224,6 +271,8 @@ class HNSWSearcher(BaseSearcher):
         """
         from . import faiss  # type: ignore
 
+        if prune_ratio > 0 and self.pq_codes_problem is not None:
+            raise ValueError(f"{self.pq_codes_problem}. {PRUNE_REMEDY}")
         if not recompute_embeddings and self.is_pruned:
             raise RuntimeError(
                 "Recompute is required for pruned/compact HNSW index. "

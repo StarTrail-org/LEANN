@@ -464,6 +464,12 @@ Examples:
             help="Enable recomputation (default: true)",
         )
         build_parser.add_argument(
+            "--pq-bytes",
+            type=int,
+            default=None,
+            help="HNSW only: also store a PQ code of this many bytes per passage, so that search --prune-ratio can skip recomputing the least promising neighbors (default: no PQ codes)",
+        )
+        build_parser.add_argument(
             "--file-types",
             type=str,
             help="Comma-separated list of file extensions to include (e.g., '.txt,.pdf,.pptx'). If not specified, uses default supported types.",
@@ -2103,6 +2109,7 @@ Examples:
             "graph_degree": args.graph_degree,
             "complexity": args.complexity,
             "num_threads": args.num_threads,
+            "pq_bytes": args.pq_bytes,
             "compact": bool(args.compact),
             "recompute": bool(args.recompute),
         }
@@ -2279,11 +2286,11 @@ Examples:
 
     @staticmethod
     def _backend_build_options(args) -> dict[str, Any]:
-        """--graph-degree/--complexity/--num-threads when given; otherwise each backend keeps
-        its own default."""
+        """--graph-degree/--complexity/--num-threads/--pq-bytes when given; otherwise each
+        backend keeps its own default."""
         return {
             key: value
-            for key in ("graph_degree", "complexity", "num_threads")
+            for key in ("graph_degree", "complexity", "num_threads", "pq_bytes")
             if (value := getattr(args, key)) is not None
         }
 
@@ -3132,6 +3139,7 @@ Examples:
         add_option("--graph-degree", config_or_backend("graph_degree", "graph_degree"))
         add_option("--complexity", config_or_backend("complexity", "complexity"))
         add_option("--num-threads", config_or_backend("num_threads", "num_threads"))
+        add_option("--pq-bytes", config_or_backend("pq_bytes", "pq_bytes"))
 
         compact = (
             build_config["compact"]

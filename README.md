@@ -1200,6 +1200,7 @@ Options:
   --force                      Force rebuild existing index
   --compact / --no-compact     Use compact storage (default: true). Must be `no-compact` for `no-recompute` build.
   --recompute / --no-recompute Enable recomputation (default: true)
+  --pq-bytes N                 HNSW: also store an N-byte PQ code per passage, for search --prune-ratio
 ```
 
 **Search Command:**
@@ -1210,6 +1211,7 @@ Options:
   --top-k N                     Number of results (default: 5)
   --complexity N                Search complexity (default: 64)
   --recompute / --no-recompute  Enable/disable embedding recomputation (default: enabled). Should not do a `no-recompute` search in a `recompute` build.
+  --prune-ratio R               Skip recomputing about this share of candidate neighbors, the ones with the worst PQ distances (needs --pq-bytes; default: 0)
   --pruning-strategy {global,local,proportional}
 ```
 
