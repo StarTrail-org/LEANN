@@ -40,6 +40,40 @@ from .settings import (
 from .sync import DEFAULT_INDEX_EXTENSIONS, FileSynchronizer, parse_include_extensions
 
 
+class MetadataFilterError(ValueError):
+    """A `--metadata-filters` value that cannot be used as given.
+
+    Carries the message shown to the user, without the "Error: " prefix the
+    callers add.
+    """
+
+
+def parse_metadata_filters(raw_filters: Optional[str]) -> Optional[dict[str, dict[str, Any]]]:
+    """Parse and validate the `--metadata-filters` JSON string.
+
+    Returns the parsed filters, or None when nothing was passed. Raises
+    MetadataFilterError when the value is unusable, so `leann search` and
+    `leann ask` reject it identically and fail before doing any real work.
+
+    A per-field value must itself be an operator dict, e.g. {"chapter": {"<=": 5}}.
+    A bare value like {"chapter": 5} used to reach the filter engine and crash the
+    search with AttributeError (#540).
+    """
+    if not raw_filters:
+        return None
+    try:
+        filters = json.loads(raw_filters)
+    except json.JSONDecodeError as e:
+        raise MetadataFilterError(f"--metadata-filters is not valid JSON: {e}") from e
+    if not isinstance(filters, dict) or any(
+        not isinstance(spec, dict) for spec in filters.values()
+    ):
+        raise MetadataFilterError(
+            '--metadata-filters must be a JSON object, e.g. \'{"chapter": {"<=": 5}}\''
+        )
+    return filters
+
+
 def _build_text_file_extractor() -> dict[str, FallbackTextReader]:
     """Map plain-text extensions to a reader that preserves non-UTF-8 text.
 
@@ -3474,23 +3508,11 @@ Examples:
         if args.embedding_prompt_template:
             provider_options["prompt_template"] = args.embedding_prompt_template
 
-        # Parse --metadata-filters JSON string
-        metadata_filters = None
-        raw_filters = getattr(args, "metadata_filters", None)
-        if raw_filters:
-            try:
-                metadata_filters = json.loads(raw_filters)
-                if not isinstance(metadata_filters, dict) or any(
-                    not isinstance(spec, dict) for spec in metadata_filters.values()
-                ):
-                    print(
-                        "Error: --metadata-filters must be a JSON object, "
-                        'e.g. \'{"chapter": {"<=": 5}}\''
-                    )
-                    return
-            except json.JSONDecodeError as e:
-                print(f"Error: --metadata-filters is not valid JSON: {e}")
-                return
+        try:
+            metadata_filters = parse_metadata_filters(getattr(args, "metadata_filters", None))
+        except MetadataFilterError as e:
+            print(f"Error: {e}")
+            return
 
         saved_fd = None
         if json_mode:
@@ -3716,25 +3738,13 @@ Examples:
             if resolved_api_key:
                 llm_config["api_key"] = resolved_api_key
 
-        # Parse --metadata-filters JSON string (mirrors `leann search`).
         # Run before constructing LeannChat so invalid filters fail fast without
         # spinning up an embedding server.
-        metadata_filters = None
-        raw_filters = getattr(args, "metadata_filters", None)
-        if raw_filters:
-            try:
-                metadata_filters = json.loads(raw_filters)
-                if not isinstance(metadata_filters, dict) or any(
-                    not isinstance(spec, dict) for spec in metadata_filters.values()
-                ):
-                    print(
-                        "Error: --metadata-filters must be a JSON object, "
-                        'e.g. \'{"chapter": {"<=": 5}}\''
-                    )
-                    return
-            except json.JSONDecodeError as e:
-                print(f"Error: --metadata-filters is not valid JSON: {e}")
-                return
+        try:
+            metadata_filters = parse_metadata_filters(getattr(args, "metadata_filters", None))
+        except MetadataFilterError as e:
+            print(f"Error: {e}")
+            return
 
         chat = LeannChat(index_path=index_path, llm_config=llm_config)
 
