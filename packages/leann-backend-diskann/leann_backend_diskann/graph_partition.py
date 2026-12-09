@@ -7,6 +7,7 @@ of DiskANN, allowing users to partition disk-based indices for better
 performance.
 """
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -23,68 +24,30 @@ class GraphPartitioner:
     search performance and memory efficiency.
     """
 
-    def __init__(self, build_type: str = "release"):
-        """
-        Initialize the GraphPartitioner.
-
-        Args:
-            build_type: Build type for the executables ("debug" or "release")
-        """
-        self.build_type = build_type
+    def __init__(self):
+        """Initialize the GraphPartitioner."""
         self._ensure_executables()
 
     def _get_executable_path(self, name: str) -> str:
-        """Get the path to a graph partition executable."""
-        # Get the directory where this Python module is located
-        module_dir = Path(__file__).parent
-        # Navigate to the graph_partition directory
-        graph_partition_dir = module_dir.parent / "third_party" / "DiskANN" / "graph_partition"
-        executable_path = graph_partition_dir / "build" / self.build_type / "graph_partition" / name
+        """Get the path to a graph partition executable installed with this package."""
+        # CMake installs the tools in bin/ next to the _diskannpy extension. An editable install
+        # keeps this file in the source tree, so locate the extension rather than __file__.
+        extension = importlib.util.find_spec("leann_backend_diskann._diskannpy")
+        executable_path = Path(extension.origin).parent / "bin" / name
 
         if not executable_path.exists():
-            raise FileNotFoundError(f"Executable {name} not found at {executable_path}")
+            raise FileNotFoundError(
+                f"Executable {name} not found at {executable_path}. This build of "
+                "leann-backend-diskann does not include the graph partition tools; "
+                "build the index with --no-recompute (is_recompute=False) instead."
+            )
 
         return str(executable_path)
 
     def _ensure_executables(self):
-        """Ensure that the required executables are built."""
-        try:
-            self._get_executable_path("partitioner")
-            self._get_executable_path("index_relayout")
-        except FileNotFoundError:
-            # Try to build the executables automatically
-            print("Executables not found, attempting to build them...")
-            self._build_executables()
-
-    def _build_executables(self):
-        """Build the required executables."""
-        graph_partition_dir = (
-            Path(__file__).parent.parent / "third_party" / "DiskANN" / "graph_partition"
-        )
-        original_dir = os.getcwd()
-
-        try:
-            os.chdir(graph_partition_dir)
-
-            # Clean any existing build
-            if (graph_partition_dir / "build").exists():
-                shutil.rmtree(graph_partition_dir / "build")
-
-            # Run the build script
-            cmd = ["./build.sh", self.build_type, "split_graph", "/tmp/dummy"]
-            subprocess.run(cmd, capture_output=True, text=True, cwd=graph_partition_dir)
-
-            # Check if executables were created
-            partitioner_path = self._get_executable_path("partitioner")
-            relayout_path = self._get_executable_path("index_relayout")
-
-            print(f"✅ Built partitioner: {partitioner_path}")
-            print(f"✅ Built index_relayout: {relayout_path}")
-
-        except Exception as e:
-            raise RuntimeError(f"Failed to build executables: {e}")
-        finally:
-            os.chdir(original_dir)
+        """Ensure that the required executables are installed."""
+        self._get_executable_path("partitioner")
+        self._get_executable_path("index_relayout")
 
     def partition_graph(
         self,
@@ -142,101 +105,85 @@ class GraphPartitioner:
 
         # Create temporary directory for processing
         with tempfile.TemporaryDirectory() as temp_dir:
-            # Change to the graph_partition directory for temporary files
-            graph_partition_dir = (
-                Path(__file__).parent.parent / "third_party" / "DiskANN" / "graph_partition"
+            # Create temporary data directory
+            temp_data_dir = Path(temp_dir) / "data"
+            temp_data_dir.mkdir(parents=True, exist_ok=True)
+
+            # Set up paths for temporary files
+            graph_path = temp_data_dir / "starling" / "_M_R_L_B" / "GRAPH"
+            graph_gp_path = (
+                graph_path
+                / f"GP_TIMES_{params['gp_times']}_LOCK_{params['lock_nums']}_GP_USE_FREQ0_CUT{params['cut']}_SCALE{params['scale_factor']}"
             )
-            original_dir = os.getcwd()
+            graph_gp_path.mkdir(parents=True, exist_ok=True)
 
-            try:
-                os.chdir(graph_partition_dir)
+            # Find input index file
+            old_index_file = f"{index_prefix_path}_disk_beam_search.index"
+            if not os.path.exists(old_index_file):
+                old_index_file = f"{index_prefix_path}_disk.index"
 
-                # Create temporary data directory
-                temp_data_dir = Path(temp_dir) / "data"
-                temp_data_dir.mkdir(parents=True, exist_ok=True)
+            if not os.path.exists(old_index_file):
+                raise RuntimeError(f"Index file not found: {old_index_file}")
 
-                # Set up paths for temporary files
-                graph_path = temp_data_dir / "starling" / "_M_R_L_B" / "GRAPH"
-                graph_gp_path = (
-                    graph_path
-                    / f"GP_TIMES_{params['gp_times']}_LOCK_{params['lock_nums']}_GP_USE_FREQ0_CUT{params['cut']}_SCALE{params['scale_factor']}"
-                )
-                graph_gp_path.mkdir(parents=True, exist_ok=True)
+            # Run partitioner
+            gp_file_path = graph_gp_path / "_part.bin"
+            partitioner_cmd = [
+                partitioner_path,
+                "--index_file",
+                old_index_file,
+                "--data_type",
+                params["data_type"],
+                "--gp_file",
+                str(gp_file_path),
+                "-T",
+                str(params["thread_nums"]),
+                "--ldg_times",
+                str(params["gp_times"]),
+                "--scale",
+                str(params["scale_factor"]),
+                "--mode",
+                "1",
+            ]
 
-                # Find input index file
-                old_index_file = f"{index_prefix_path}_disk_beam_search.index"
-                if not os.path.exists(old_index_file):
-                    old_index_file = f"{index_prefix_path}_disk.index"
+            print(f"Running partitioner: {' '.join(partitioner_cmd)}")
+            result = subprocess.run(partitioner_cmd, capture_output=True, text=True)
 
-                if not os.path.exists(old_index_file):
-                    raise RuntimeError(f"Index file not found: {old_index_file}")
-
-                # Run partitioner
-                gp_file_path = graph_gp_path / "_part.bin"
-                partitioner_cmd = [
-                    partitioner_path,
-                    "--index_file",
-                    old_index_file,
-                    "--data_type",
-                    params["data_type"],
-                    "--gp_file",
-                    str(gp_file_path),
-                    "-T",
-                    str(params["thread_nums"]),
-                    "--ldg_times",
-                    str(params["gp_times"]),
-                    "--scale",
-                    str(params["scale_factor"]),
-                    "--mode",
-                    "1",
-                ]
-
-                print(f"Running partitioner: {' '.join(partitioner_cmd)}")
-                result = subprocess.run(
-                    partitioner_cmd, capture_output=True, text=True, cwd=graph_partition_dir
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"Partitioner failed with return code {result.returncode}.\n"
+                    f"stdout: {result.stdout}\n"
+                    f"stderr: {result.stderr}"
                 )
 
-                if result.returncode != 0:
-                    raise RuntimeError(
-                        f"Partitioner failed with return code {result.returncode}.\n"
-                        f"stdout: {result.stdout}\n"
-                        f"stderr: {result.stderr}"
-                    )
+            # Run relayout
+            part_tmp_index = graph_gp_path / "_part_tmp.index"
+            relayout_cmd = [
+                relayout_path,
+                old_index_file,
+                str(gp_file_path),
+                params["data_type"],
+                "1",
+            ]
 
-                # Run relayout
-                part_tmp_index = graph_gp_path / "_part_tmp.index"
-                relayout_cmd = [
-                    relayout_path,
-                    old_index_file,
-                    str(gp_file_path),
-                    params["data_type"],
-                    "1",
-                ]
+            print(f"Running relayout: {' '.join(relayout_cmd)}")
+            result = subprocess.run(relayout_cmd, capture_output=True, text=True)
 
-                print(f"Running relayout: {' '.join(relayout_cmd)}")
-                result = subprocess.run(
-                    relayout_cmd, capture_output=True, text=True, cwd=graph_partition_dir
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"Relayout failed with return code {result.returncode}.\n"
+                    f"stdout: {result.stdout}\n"
+                    f"stderr: {result.stderr}"
                 )
 
-                if result.returncode != 0:
-                    raise RuntimeError(
-                        f"Relayout failed with return code {result.returncode}.\n"
-                        f"stdout: {result.stdout}\n"
-                        f"stderr: {result.stderr}"
-                    )
+            # Copy results to output directory
+            disk_graph_path = Path(output_dir) / f"{partition_prefix}_disk_graph.index"
+            partition_bin_path = Path(output_dir) / f"{partition_prefix}_partition.bin"
 
-                # Copy results to output directory
-                disk_graph_path = Path(output_dir) / f"{partition_prefix}_disk_graph.index"
-                partition_bin_path = Path(output_dir) / f"{partition_prefix}_partition.bin"
+            shutil.copy2(part_tmp_index, disk_graph_path)
+            shutil.copy2(gp_file_path, partition_bin_path)
 
-                shutil.copy2(part_tmp_index, disk_graph_path)
-                shutil.copy2(gp_file_path, partition_bin_path)
-
-                print(f"Results copied to: {output_dir}")
-                return str(disk_graph_path), str(partition_bin_path)
-
-            finally:
-                os.chdir(original_dir)
+            print(f"Results copied to: {output_dir}")
+            return str(disk_graph_path), str(partition_bin_path)
 
     def get_partition_info(self, partition_bin_path: str) -> dict:
         """
@@ -265,7 +212,6 @@ def partition_graph(
     index_prefix_path: str,
     output_dir: Optional[str] = None,
     partition_prefix: Optional[str] = None,
-    build_type: str = "release",
     **kwargs,
 ) -> tuple[str, str]:
     """
@@ -275,13 +221,12 @@ def partition_graph(
         index_prefix_path: Path to the index prefix
         output_dir: Output directory (defaults to parent of index_prefix_path)
         partition_prefix: Prefix for output files (defaults to basename of index_prefix_path)
-        build_type: Build type for executables ("debug" or "release")
         **kwargs: Additional parameters for graph partitioning
 
     Returns:
         Tuple of (disk_graph_index_path, partition_bin_path)
     """
-    partitioner = GraphPartitioner(build_type=build_type)
+    partitioner = GraphPartitioner()
     return partitioner.partition_graph(index_prefix_path, output_dir, partition_prefix, **kwargs)
 
 
