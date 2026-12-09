@@ -360,3 +360,10 @@ dropped and the wheel floor moved with it.
   which these reasoning models reject, so the answer was an API error message.
 - `OpenAIChat` now sends them `max_completion_tokens` and `temperature=1.0`, as it already
   does for the o-series. Other models are unchanged.
+
+## 2026-12-08: `--thinking-budget` applies to GPT-5 models
+
+- `leann ask --llm openai` with a `gpt-5*` model dropped `--thinking-budget` and only logged a
+  warning that the model may not support reasoning.
+- `OpenAIChat` now sends `reasoning_effort` to GPT-5 reasoning models, as it already does for
+  the o-series. The non-reasoning `gpt-5*-chat-latest` variants are unchanged.
