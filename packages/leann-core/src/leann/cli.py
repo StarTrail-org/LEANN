@@ -123,6 +123,25 @@ def _existing_index_artifacts(index_dir: Path) -> bool:
     )
 
 
+# Files that the ID map and the HNSW, IVF and FlashLib backends name by an index's stem.
+_STEM_FILE_SUFFIXES = (
+    ".ids.txt",
+    ".index",
+    ".ivf_id_map.json",
+    ".flashlib.npy",
+    ".flashlib_id_map.json",
+    ".flashlib_ivf.pt",
+    ".flashlib_ivf_id_map.json",
+)
+
+
+def _app_index_files(index_dir: Path, file_base: str) -> list[Path]:
+    """Files of the app index <file_base>.leann. The stem files are listed by name: a
+    <file_base>.* glob would also catch another index's or the user's own files."""
+    stem_files = [index_dir / f"{file_base}{suffix}" for suffix in _STEM_FILE_SUFFIXES]
+    return [*index_dir.glob(f"{file_base}.leann*"), *(f for f in stem_files if f.is_file())]
+
+
 def _publish_rebuilt_index(staging_dir: Path, index_dir: Path) -> None:
     """Publish a staged full rebuild, restoring the previous directory if publish fails."""
     backup_dir = index_dir.with_name(f".{index_dir.name}.backup-{uuid.uuid4().hex}")
@@ -1333,7 +1352,7 @@ Examples:
                 size_mb = 0
                 try:
                     index_dir = meta_file.parent
-                    for related_file in index_dir.glob(f"{file_base}.leann*"):
+                    for related_file in _app_index_files(index_dir, file_base):
                         size_mb += related_file.stat().st_size / (1024 * 1024)
                 except (OSError, PermissionError):
                     pass
@@ -1552,7 +1571,7 @@ Examples:
                     if file_base:
                         size_mb = sum(
                             f.stat().st_size
-                            for f in match["files_dir"].glob(f"{file_base}.leann*")
+                            for f in _app_index_files(match["files_dir"], file_base)
                             if f.is_file()
                         ) / (1024 * 1024)
                 print(f"      📦 Size: {size_mb:.1f} MB")
@@ -1632,7 +1651,7 @@ Examples:
                 errors = 0
                 # Delete only files that belong to this app index (based on file base)
                 pattern_base = app_file_base or ""
-                for f in index_dir.glob(f"{pattern_base}.leann*"):
+                for f in _app_index_files(index_dir, pattern_base):
                     try:
                         f.unlink()
                         removed += 1
