@@ -340,6 +340,20 @@ dropped and the wheel floor moved with it.
   unreadable file stays a tracked path and never triggers the removal — only a tracked set
   that is genuinely empty does.
 
+## 2026-11-27: WeChat indexing keeps colons in message bodies
+
+- The `WeChatHistoryReader` in `apps/history_data/wechat_history.py` — the copy that
+  `leann index-wechat` and `apps/wechat_rag.py` import — still stripped any leading `word:`
+  prefix from message content. Any caller that resolved an export directory indexed
+  `Reminder: buy milk tomorrow` as `buy milk tomorrow`, `10:30 meeting at noon` as
+  `30 meeting at noon`, and turned `Note:` into the empty string, so `_is_text_message`
+  dropped the message entirely.
+- #465 fixed this strip only in the unimported duplicate `WeChatHistoryReader` inside
+  `packages/leann-core/src/leann/readers.py` (the 2026-11-17 entry above describes that copy,
+  which no code imports), and the regression test loaded that copy by path, so it stayed
+  green while the shipped reader stayed broken.
+- The live reader now strips only a `wxid_…:` prefix, the duplicate class is deleted, and the
+  test imports the reader that both entry points construct.
 ## 2026-11-28: OpenAI provider works with GPT-5 models
 
 - `leann ask --llm openai` with a `gpt-5*` model sent `max_tokens` and `temperature=0.7`,
@@ -347,29 +361,9 @@ dropped and the wheel floor moved with it.
 - `OpenAIChat` now sends them `max_completion_tokens` and `temperature=1.0`, as it already
   does for the o-series. Other models are unchanged.
 
-## 2026-12-07: AST code chunks show the file's line numbers
+## 2026-12-08: `--thinking-budget` applies to GPT-5 models
 
-- With `--use-ast-chunking`, each line of a code chunk is prefixed with its line number, counted
-  since #245 from astchunk's `start_line_no`. That is a 0-based tree-sitter row, so every line
-  showed the number of the line above it (`0|import os` for line 1), while code chunked without
-  AST is numbered from 1. Lines are now numbered from `start_line_no + 1`.
-- A chunk whose astchunk text starts with a line break (for example a docstring body that
-  begins after its opening quotes) lost the line break to `.strip()`, which moved its lines up
-  one more. Now only trailing whitespace and the spaces astchunk pads the first line with are
-  stripped, so the line break stays.
-- Indexes built before this change keep the old numbers until they are rebuilt with
-  `leann build --force`.
-
-## 2026-12-07: AST chunking indexes the text astchunk leaves out
-
-- astchunk never places an AST node larger than `--ast-chunk-size` in a chunk; it places the
-  node's children instead, so the node's own text outside its children is in no chunk. A long
-  docstring, comment or string literal has no children, so none of its text was indexed, and
-  the chunk around it showed blank space in its place.
-- `create_ast_chunks` now adds every non-whitespace character that no chunk holds. astchunk
-  places each node at its tree-sitter row and byte column, so the added text keeps its own rows
-  and columns, with what other chunks hold blanked out. Consecutive rows of it form chunks of at
-  most `--ast-chunk-size` non-whitespace characters, and a single row with more is cut into
-  pieces of at most that size. Added chunks carry `start_line_no` and `end_line_no` like
-  astchunk's, so they are numbered with the file's line numbers.
-- Indexes built before this change get the text when rebuilt with `leann build --force`.
+- `leann ask --llm openai` with a `gpt-5*` model dropped `--thinking-budget` and only logged a
+  warning that the model may not support reasoning.
+- `OpenAIChat` now sends `reasoning_effort` to GPT-5 reasoning models, as it already does for
+  the o-series. The non-reasoning `gpt-5*-chat-latest` variants are unchanged.
