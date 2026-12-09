@@ -285,7 +285,12 @@ class TestMetadataFilterEngine:
             {"chapter": [1, 2]},
             {"chapter": None},
         ]:
-            result = self.engine.apply_filters(self.sample_results, bad_spec)
+            # Passing a malformed spec is the point of this test, so the
+            # deliberate type violation is silenced rather than fixed.
+            result = self.engine.apply_filters(
+                self.sample_results,
+                bad_spec,  # ty: ignore[invalid-argument-type]
+            )
             assert result == []
 
     def test_empty_results_list(self):
