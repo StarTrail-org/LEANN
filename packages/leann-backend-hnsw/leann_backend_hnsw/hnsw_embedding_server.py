@@ -220,7 +220,9 @@ def create_hnsw_embedding_server(
 
     # A search and the insertions of one update_index() ask for the same passages again and
     # again. Labels can be the keys: this process reads id_map and the passage offsets once,
-    # and the manager starts a new server when the passage files change.
+    # and the manager starts a new server when the passage files change. It sees a change by
+    # file size and mtime_ns only: a file rewritten in place with both unchanged keeps this
+    # server, and a cached label then returns the vector of the earlier text.
     passage_cache = PassageEmbeddingCache(EMBEDDING_CACHE_MB * 1024 * 1024)
 
     def _passage_embeddings(node_ids: list[Any]) -> tuple[list[int], np.ndarray]:

@@ -6,7 +6,10 @@
   for every chunk it inserts. The server now keeps the vectors it has computed, by graph label,
   and embeds only the labels it does not hold. A label names the same passage for the life of
   a server: the server reads the id map and passage offsets once, and the manager starts a new
-  server when the passage files change.
+  server when the passage files change. The manager detects that change from each file's size
+  and modification time, so a passage file rewritten in place with the same size and its
+  modification time restored keeps its server; such a server used to read the text from disk
+  for every request, and with the cache it can return the vector of the earlier text.
 - The cache is least recently used and holds at most `LEANN_HNSW_EMBEDDING_CACHE_MB` MiB of
   vectors (default 128; `0` keeps none). Missing passages and empty texts keep their replies
   and are not cached, and neither is a vector with NaN or Inf, so a faulty embedding affects
