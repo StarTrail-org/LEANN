@@ -3479,7 +3479,9 @@ Examples:
         if raw_filters:
             try:
                 metadata_filters = json.loads(raw_filters)
-                if not isinstance(metadata_filters, dict):
+                if not isinstance(metadata_filters, dict) or any(
+                    not isinstance(spec, dict) for spec in metadata_filters.values()
+                ):
                     print(
                         "Error: --metadata-filters must be a JSON object, "
                         'e.g. \'{"chapter": {"<=": 5}}\''
@@ -3721,7 +3723,9 @@ Examples:
         if raw_filters:
             try:
                 metadata_filters = json.loads(raw_filters)
-                if not isinstance(metadata_filters, dict):
+                if not isinstance(metadata_filters, dict) or any(
+                    not isinstance(spec, dict) for spec in metadata_filters.values()
+                ):
                     print(
                         "Error: --metadata-filters must be a JSON object, "
                         'e.g. \'{"chapter": {"<=": 5}}\''
