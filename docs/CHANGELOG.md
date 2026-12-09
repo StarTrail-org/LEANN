@@ -340,26 +340,30 @@ dropped and the wheel floor moved with it.
   unreadable file stays a tracked path and never triggers the removal — only a tracked set
   that is genuinely empty does.
 
-## 2026-12-04: Two-level search on the HNSW backend (breaking)
+## 2026-11-27: WeChat indexing keeps colons in message bodies
 
-- **A non-zero `prune_ratio` now needs an HNSW index built with `--pq-bytes N`.** Until now
-  `prune_ratio` and `pruning_strategy` had no effect on HNSW indexes: no code path wrote the PQ
-  codes they use, so a search with `prune_ratio > 0` recomputed exactly what a search without it
-  did, and a benchmark that set it measured the default search. Such a search is now a
-  `ValueError` that names the remedy: rebuild the index with `--pq-bytes N` (`leann build
-  <name> --docs <folders> --pq-bytes N --force`, or `pq_bytes=N` in `LeannBuilder`), or set
-  `prune_ratio=0`.
-- `leann build --pq-bytes N` stores an N-byte PQ code per passage next to an HNSW recompute
-  index, and the searcher loads it, so `prune_ratio` and `pruning_strategy` now skip recomputing
-  the least promising neighbors (paper section 4.1).
-- The metadata records the codes' format, size, count and codebook hash, and the searcher uses
-  the codes only while they match the graph. LEANN 0.3.9 searches such an index without them
-  and adds passages without codes; after that, search works as before and a non-zero
-  `prune_ratio` is refused with the same remedy. `update_index` encodes added passages with the
-  codebook of the build and refuses another `pq_bytes`.
-- The last byte of each code completes the norm of the passage's PQ reconstruction, so the codes
-  rank by inner product for unnormalized embeddings such as contriever's.
-- On LEANN's DPR evaluation data (2,101,532 passages, `facebook/contriever-msmarco`, 1,000 NQ
-  queries, default HNSW graph), `--pq-bytes 32 --pruning-strategy local --prune-ratio 0.8
-  --complexity 128` recomputed 998 passages per query for recall@10 0.963 against exact search,
-  where `--complexity 64` alone recomputed 2,282 for 0.953.
+- The `WeChatHistoryReader` in `apps/history_data/wechat_history.py` — the copy that
+  `leann index-wechat` and `apps/wechat_rag.py` import — still stripped any leading `word:`
+  prefix from message content. Any caller that resolved an export directory indexed
+  `Reminder: buy milk tomorrow` as `buy milk tomorrow`, `10:30 meeting at noon` as
+  `30 meeting at noon`, and turned `Note:` into the empty string, so `_is_text_message`
+  dropped the message entirely.
+- #465 fixed this strip only in the unimported duplicate `WeChatHistoryReader` inside
+  `packages/leann-core/src/leann/readers.py` (the 2026-11-17 entry above describes that copy,
+  which no code imports), and the regression test loaded that copy by path, so it stayed
+  green while the shipped reader stayed broken.
+- The live reader now strips only a `wxid_…:` prefix, the duplicate class is deleted, and the
+  test imports the reader that both entry points construct.
+## 2026-11-28: OpenAI provider works with GPT-5 models
+
+- `leann ask --llm openai` with a `gpt-5*` model sent `max_tokens` and `temperature=0.7`,
+  which these reasoning models reject, so the answer was an API error message.
+- `OpenAIChat` now sends them `max_completion_tokens` and `temperature=1.0`, as it already
+  does for the o-series. Other models are unchanged.
+
+## 2026-12-08: `--thinking-budget` applies to GPT-5 models
+
+- `leann ask --llm openai` with a `gpt-5*` model dropped `--thinking-budget` and only logged a
+  warning that the model may not support reasoning.
+- `OpenAIChat` now sends `reasoning_effort` to GPT-5 reasoning models, as it already does for
+  the o-series. The non-reasoning `gpt-5*-chat-latest` variants are unchanged.

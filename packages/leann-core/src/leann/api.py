@@ -657,6 +657,20 @@ class LeannBuilder:
                     provider_options=self.embedding_options,
                 )[0]
             )
+        texts_to_embed = [c["text"] for c in self.chunks]
+        embeddings = compute_embeddings(
+            texts_to_embed,
+            self.embedding_model,
+            self.embedding_mode,
+            use_server=False,
+            is_build=True,
+            provider_options=self.embedding_options,
+        )
+        # Check before writing, so a rejected build leaves any existing index untouched
+        if self.dimensions != embeddings.shape[1]:
+            raise ValueError(
+                f"Dimension mismatch: expected {self.dimensions}, got {embeddings.shape[1]}"
+            )
         path = Path(index_path)
         index_dir = path.parent
         index_name = path.name
@@ -687,15 +701,6 @@ class LeannBuilder:
                 offset_map[chunk["id"]] = offset
         with open(offset_file, "wb") as f:
             pickle.dump(offset_map, f)
-        texts_to_embed = [c["text"] for c in self.chunks]
-        embeddings = compute_embeddings(
-            texts_to_embed,
-            self.embedding_model,
-            self.embedding_mode,
-            use_server=False,
-            is_build=True,
-            provider_options=self.embedding_options,
-        )
         string_ids = [chunk["id"] for chunk in self.chunks]
         # Persist ID map alongside index so backends that return integer labels can remap to passage IDs
         try:

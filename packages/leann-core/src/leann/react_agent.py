@@ -158,18 +158,18 @@ class ReActAgent:
             action_part = response.split("Action:")[1].strip()
 
             match = re.search(
-                r'(web_search|leann_search|visit_page|search)\(["\']([^"\']+)["\']\)',
+                r"""(web_search|leann_search|visit_page|search)\((["'])(.+?)\2\)""",
                 action_part,
             )
             if match:
                 tool_name = match.group(1)
                 if tool_name == "search":
                     tool_name = "leann_search"
-                action = f"{tool_name}:{match.group(2)}"
+                action = f"{tool_name}:{match.group(3)}"
         elif "search(" in response.lower():
-            match = re.search(r'search\(["\']([^"\']+)["\']\)', response, re.IGNORECASE)
+            match = re.search(r"""search\((["'])(.+?)\1\)""", response, re.IGNORECASE)
             if match:
-                action = f"leann_search:{match.group(1)}"
+                action = f"leann_search:{match.group(2)}"
 
         return thought, action
 

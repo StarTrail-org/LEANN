@@ -128,7 +128,9 @@ class WeChatHistoryReader(BaseReader):
 
         # Remove common prefixes like "wxid_xxx:\n"
         clean_content = re.sub(r"^wxid_[^:]+:\s*", "", content)
-        clean_content = re.sub(r"^[^:]+:\s*", "", clean_content)
+        # Do not strip a generic "^word:" prefix here: the exporter writes message
+        # bodies straight into `content`, so a leading colon prefix is ordinary text
+        # ("Reminder: buy milk" -> "buy milk", "Note:" -> "").
 
         # If it's just XML or system message, return empty
         if clean_content.strip().startswith("<") or "recalled a message" in clean_content:
@@ -186,10 +188,10 @@ class WeChatHistoryReader(BaseReader):
         if "recalled a message" in content:
             return False
 
-        # Check if there's actual readable text (not just XML or system messages)
         # Remove common prefixes like "wxid_xxx:\n" and check for actual content
         clean_content = re.sub(r"^wxid_[^:]+:\s*", "", content)
-        clean_content = re.sub(r"^[^:]+:\s*", "", clean_content)
+        # Same as _extract_readable_text: a generic "^word:" strip would empty
+        # messages like "Note:" and drop them from the index.
 
         # If after cleaning we have meaningful text, consider it readable
         if len(clean_content.strip()) > 0 and not clean_content.strip().startswith("<"):
@@ -733,12 +735,15 @@ Message: {readable_text if readable_text else message_text}
             print("Please ensure WeChat is running and WeChatTweak is installed.")
             return None
 
-    def find_or_export_wechat_data(self, export_dir: str = "./wechat_export_direct") -> list[Path]:
+    def find_or_export_wechat_data(
+        self, export_dir: str = "./wechat_export_direct", force_export: bool = False
+    ) -> list[Path]:
         """
         Find existing WeChat exports or create new ones.
 
         Args:
             export_dir: Directory to save exported chat history if needed
+            force_export: Export again into export_dir instead of reusing existing exports
 
         Returns:
             List of Path objects pointing to WeChat export directories
@@ -755,6 +760,9 @@ Message: {readable_text if readable_text else message_text}
             Path("./chat_export"),
         ]
 
+        if force_export:
+            possible_export_dirs = []
+
         for export_dir_path in possible_export_dirs:
             if export_dir_path.exists() and any(export_dir_path.glob("*.json")):
                 export_dirs.append(export_dir_path)
@@ -762,7 +770,9 @@ Message: {readable_text if readable_text else message_text}
 
         # If no existing exports, try to export automatically
         if not export_dirs:
-            print("No existing WeChat exports found. Starting direct export...")
+            if not force_export:
+                print("No existing WeChat exports found.")
+            print("Starting direct export...")
 
             # Try to export using wechat-exporter
             exported_path = self.export_wechat_chat_history(export_dir)

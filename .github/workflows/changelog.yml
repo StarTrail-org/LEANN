@@ -1,0 +1,32 @@
+name: changelog
+
+on:
+  pull_request:
+    paths:
+      - "docs/CHANGELOG.md"
+      - "docs/changelog.d/**"
+      - "scripts/changelog.py"
+      - ".github/workflows/changelog.yml"
+
+jobs:
+  fragments:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Need the base commit to diff against, not just this one.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate the script itself
+        run: python scripts/changelog.py --self-test
+
+      - name: Validate fragments, and reject a direct CHANGELOG.md edit
+        run: |
+          git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+          mapfile -t changed < <(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          printf 'changed: %s\n' "${changed[@]}"
+          python scripts/changelog.py check --changed-files "${changed[@]}"
