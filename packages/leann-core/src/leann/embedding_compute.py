@@ -62,6 +62,7 @@ def get_model_token_limit(
     model_name: str,
     base_url: Optional[str] = None,
     default: int = 2048,
+    provider: Optional[str] = None,
 ) -> int:
     """
     Get token limit for a given embedding model.
@@ -72,6 +73,7 @@ def get_model_token_limit(
         model_name: Name of the embedding model
         base_url: Base URL of the embedding server (for dynamic discovery)
         default: Default token limit if model not found
+        provider: Optional embedding provider/mode (e.g. "ollama") to bypass URL heuristics
 
     Returns:
         Token limit for the model in tokens
@@ -85,8 +87,9 @@ def get_model_token_limit(
 
     # Try Ollama dynamic discovery if base_url provided
     if base_url:
-        # Detect Ollama servers by port or "ollama" in URL
-        if "11434" in base_url or "ollama" in base_url.lower():
+        # Detect Ollama servers by explicit provider, default port, or "ollama" in URL
+        is_ollama = (provider or "").lower() == "ollama"
+        if is_ollama or "11434" in base_url or "ollama" in base_url.lower():
             limit = _query_ollama_context_limit(model_name, base_url)
             if limit:
                 _token_limit_cache[cache_key] = limit
@@ -1315,7 +1318,7 @@ def compute_embeddings_ollama(
         texts = [f"{prompt_template}{text}" for text in texts]
 
     # Get model token limit and apply truncation before batching
-    token_limit = get_model_token_limit(model_name, base_url=resolved_host)
+    token_limit = get_model_token_limit(model_name, base_url=resolved_host, provider="ollama")
     logger.info(f"Model '{model_name}' token limit: {token_limit}")
 
     # Apply truncation to all texts before batch processing
