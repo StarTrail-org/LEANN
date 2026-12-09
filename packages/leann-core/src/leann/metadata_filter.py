@@ -119,6 +119,14 @@ class MetadataFilterEngine:
             logger.debug(f"Field '{field_name}' not found in result or metadata")
             return False
 
+        # A per-field spec must be an operator dict, e.g. {"<=": 5}. Anything
+        # else (a bare value such as {"chapter": 5} from --metadata-filters)
+        # has no .items() and used to crash the search with AttributeError.
+        # Treat it as "does not match", like an unknown operator below.
+        if not isinstance(filter_spec, dict):
+            logger.warning(f"Invalid filter spec for field '{field_name}': {filter_spec!r}")
+            return False
+
         # Evaluate each operator in the filter spec
         for operator, expected_value in filter_spec.items():
             if operator not in self.operators:

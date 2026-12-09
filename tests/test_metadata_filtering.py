@@ -270,6 +270,22 @@ class TestMetadataFilterEngine:
         assert len(result) == 2
         assert [r["id"] for r in result] == ["doc2", "doc3"]
 
+    def test_non_dict_field_spec_does_not_crash(self):
+        """A bare per-field value (e.g. {"chapter": 5}) must not raise.
+
+        Regression test: _evaluate_field_filter used to call
+        filter_spec.items() unguarded, so any non-dict spec crashed the
+        search with AttributeError. It now logs a warning and matches nothing.
+        """
+        for bad_spec in [
+            {"chapter": 5},
+            {"chapter": "fiction"},
+            {"chapter": [1, 2]},
+            {"chapter": None},
+        ]:
+            result = self.engine.apply_filters(self.sample_results, bad_spec)
+            assert result == []
+
     def test_empty_results_list(self):
         """Test filtering on empty results list."""
         filters = {"chapter": {"==": 1}}
@@ -361,6 +377,8 @@ class TestCLIMetadataFilterParsing:
             parsed = json.loads(raw_filters)
             if not isinstance(parsed, dict):
                 return "error: not a dict"
+            if any(not isinstance(spec, dict) for spec in parsed.values()):
+                return "error: not a dict"
             return parsed
         except json.JSONDecodeError as e:
             return f"error: {e}"
@@ -394,6 +412,10 @@ class TestCLIMetadataFilterParsing:
 
     def test_non_dict_returns_error(self):
         result = self._parse_metadata_filters("[1, 2, 3]")
+        assert result == "error: not a dict"
+
+    def test_non_dict_field_spec_returns_error(self):
+        result = self._parse_metadata_filters('{"chapter": 5}')
         assert result == "error: not a dict"
 
     def test_filters_applied_to_results(self):
