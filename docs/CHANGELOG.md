@@ -340,9 +340,30 @@ dropped and the wheel floor moved with it.
   unreadable file stays a tracked path and never triggers the removal — only a tracked set
   that is genuinely empty does.
 
-## 2026-12-05: Chunk sizes no longer depend on where the files are
+## 2026-11-27: WeChat indexing keeps colons in message bodies
 
-- `leann build` and `create_text_chunks()` split documents with LlamaIndex's `get_nodes_from_documents`, which subtracts the token length of each document's metadata from the chunk size so that text and metadata can be embedded together. LEANN embeds only the chunk text and keeps the metadata beside it, so the file path (twice in `leann build`, as `file_path` and `source`) took room that never held text, and more of it the deeper the folder. With `all-MiniLM-L6-v2` (chunks capped at 179 tokens), the same 12 files gave 268 chunks of at most 136 tokens under a short folder and 397 chunks of at most 101 tokens six folders deeper; with `--doc-chunk-size 64`, the deeper build failed with "Metadata length (86) is longer than chunk size (64)".
-- Both now split the document text alone (`split_text`), so a chunk holds up to the configured size wherever the files are: 180 chunks for those 12 files under any folder. With the defaults and MiniLM a chunk now holds up to 179 tokens of text, where a shallow folder used to leave about 130, so new indexes have fewer, longer chunks. On `leann-core`'s own sources a build gives 1,257 chunks instead of 1,850. On BEIR SciFact (MiniLM, 300 queries, exact search over the stored embeddings) it gives 16,300 chunks instead of 27,633, nDCG@10 0.675 instead of 0.694 and recall@100 0.919 instead of 0.910. `--doc-chunk-size 131 --doc-chunk-overlap 89 --code-chunk-size 179` gives back the earlier chunks for that folder; `--doc-chunk-size 131` alone does not, because the capped code chunk size also halves the overlap.
-- Longer chunks mean a chunk can now exceed the embedding model's limit, since the splitter counts tiktoken tokens and #434's 70% cap leaves room for most but not all of the difference; the excess is truncated when the chunk is embedded. On `leann-core`'s own sources 2 of the 1,257 chunks exceed MiniLM's 256 tokens (0.01% of the text); on SciFact none does.
-- Existing indexes are unchanged; rebuild with `--force` to re-chunk.
+- The `WeChatHistoryReader` in `apps/history_data/wechat_history.py` — the copy that
+  `leann index-wechat` and `apps/wechat_rag.py` import — still stripped any leading `word:`
+  prefix from message content. Any caller that resolved an export directory indexed
+  `Reminder: buy milk tomorrow` as `buy milk tomorrow`, `10:30 meeting at noon` as
+  `30 meeting at noon`, and turned `Note:` into the empty string, so `_is_text_message`
+  dropped the message entirely.
+- #465 fixed this strip only in the unimported duplicate `WeChatHistoryReader` inside
+  `packages/leann-core/src/leann/readers.py` (the 2026-11-17 entry above describes that copy,
+  which no code imports), and the regression test loaded that copy by path, so it stayed
+  green while the shipped reader stayed broken.
+- The live reader now strips only a `wxid_…:` prefix, the duplicate class is deleted, and the
+  test imports the reader that both entry points construct.
+## 2026-11-28: OpenAI provider works with GPT-5 models
+
+- `leann ask --llm openai` with a `gpt-5*` model sent `max_tokens` and `temperature=0.7`,
+  which these reasoning models reject, so the answer was an API error message.
+- `OpenAIChat` now sends them `max_completion_tokens` and `temperature=1.0`, as it already
+  does for the o-series. Other models are unchanged.
+
+## 2026-12-08: `--thinking-budget` applies to GPT-5 models
+
+- `leann ask --llm openai` with a `gpt-5*` model dropped `--thinking-budget` and only logged a
+  warning that the model may not support reasoning.
+- `OpenAIChat` now sends `reasoning_effort` to GPT-5 reasoning models, as it already does for
+  the o-series. The non-reasoning `gpt-5*-chat-latest` variants are unchanged.

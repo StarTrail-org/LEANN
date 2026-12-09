@@ -24,3 +24,19 @@ def test_non_numeric_strings_keep_lexical_comparison():
     matched = MetadataFilterEngine().apply_filters(results, {"date": {">": "2024-12-31"}})
 
     assert [result["id"] for result in matched] == ["late"]
+
+
+def test_large_integers_keep_their_order_across_string_and_integer_metadata():
+    lower = 1_767_225_600_000_000_000
+    higher = lower + 1
+    results = [
+        {"id": "integer", "metadata": {"timestamp": lower}},
+        {"id": "string", "metadata": {"timestamp": str(higher)}},
+    ]
+    engine = MetadataFilterEngine()
+
+    above_lower = engine.apply_filters(results, {"timestamp": {">": lower}})
+    below_higher = engine.apply_filters(results, {"timestamp": {"<": str(higher)}})
+
+    assert [result["id"] for result in above_lower] == ["string"]
+    assert [result["id"] for result in below_higher] == ["integer"]
