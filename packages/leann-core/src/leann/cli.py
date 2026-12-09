@@ -3132,6 +3132,8 @@ Examples:
         add_option("--graph-degree", config_or_backend("graph_degree", "graph_degree"))
         add_option("--complexity", config_or_backend("complexity", "complexity"))
         add_option("--num-threads", config_or_backend("num_threads", "num_threads"))
+        # Indexes from before passage_id_scheme was recorded are sequential, the parser default.
+        add_option("--id-scheme", meta.get("passage_id_scheme"))
 
         compact = (
             build_config["compact"]
