@@ -116,13 +116,19 @@ def _fts5_cjk_query(query: str) -> str:
 def _vector_scores_are_distances(backend_name: str, distance_metric: str | None) -> bool:
     """Whether a backend's returned 'distances' are lower-is-better.
 
-    faiss (HNSW/IVF) and DiskANN return raw inner product for the
-    inner-product metrics ("mips"/"cosine") — higher is better — but L2
-    distance for "l2". flashlib* backends always return kneighbors L2
+    faiss (HNSW/IVF) returns raw inner product for the inner-product
+    metrics ("mips"/"cosine") — higher is better — but L2 distance for
+    "l2", which IVF uses when the index records no metric. DiskANN returns
+    inner product for "mips" but L2 distance between the normalized
+    vectors for "cosine". flashlib* backends always return kneighbors L2
     distance regardless of the configured metric.
     """
-    metric = (distance_metric or "mips").lower()
-    return metric == "l2" or backend_name.startswith("flashlib")
+    metric = (distance_metric or ("l2" if backend_name == "ivf" else "mips")).lower()
+    return (
+        metric == "l2"
+        or (backend_name == "diskann" and metric == "cosine")
+        or backend_name.startswith("flashlib")
+    )
 
 
 def get_registered_backends() -> list[str]:

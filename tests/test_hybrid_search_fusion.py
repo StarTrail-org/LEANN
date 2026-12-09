@@ -31,17 +31,18 @@ def _searcher(
     scale=1.0,
     n_docs=N_DOCS,
     found=None,
+    backend_name="fusion-test",
     **backend_kwargs,
 ):
     from leann.api import BACKEND_REGISTRY, LeannBuilder, LeannSearcher
 
     backend = Mock()
-    monkeypatch.setitem(BACKEND_REGISTRY, "fusion-test", backend)
+    monkeypatch.setitem(BACKEND_REGISTRY, backend_name, backend)
     index_path = str(tmp_path / "fusion.leann")
     ids = [f"doc-{i}" for i in range(n_docs)]
     embeddings = np.zeros((n_docs, 2), dtype=np.float32)
 
-    builder = LeannBuilder(backend_name="fusion-test", dimensions=2, **backend_kwargs)
+    builder = LeannBuilder(backend_name=backend_name, dimensions=2, **backend_kwargs)
     for i in range(n_docs):
         builder.add_text(KEYWORD_TEXTS.get(i, f"filler {i}"), metadata={"group": i % 2})
     builder.build_index_from_arrays(index_path, ids, embeddings)
@@ -148,11 +149,30 @@ def test_fusion_ignores_the_scale_of_the_vector_scores(tmp_path, monkeypatch):
         assert _hybrid_rankings(large) == expected
 
 
-def test_l2_index_fuses_like_an_inner_product_index(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "backend_name,backend_kwargs",
+    [
+        ("fusion-test", {"distance_metric": "l2"}),
+        # IVF uses l2 when the index records no metric.
+        ("ivf", {}),
+        # DiskANN returns L2 distances between the normalized vectors for cosine.
+        ("diskann", {"distance_metric": "cosine"}),
+    ],
+    ids=["l2", "ivf-default", "diskann-cosine"],
+)
+def test_l2_index_fuses_like_an_inner_product_index(
+    tmp_path, monkeypatch, backend_name, backend_kwargs
+):
     # Both mocks rank the passages alike; the l2 one returns distances, lower is better.
     with _searcher(tmp_path / "ip", monkeypatch) as inner_product:
         expected = _hybrid_rankings(inner_product)
-    with _searcher(tmp_path / "l2", monkeypatch, lower_is_better=True, distance_metric="l2") as l2:
+    with _searcher(
+        tmp_path / "l2",
+        monkeypatch,
+        lower_is_better=True,
+        backend_name=backend_name,
+        **backend_kwargs,
+    ) as l2:
         assert _hybrid_rankings(l2) == expected
 
 

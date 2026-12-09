@@ -13,6 +13,11 @@
   every match above 0). A passage that one search did not return gets 0 from it. The entries
   FAISS pads a short list with (label `-1`; IVF returns them once removals have emptied the
   lists it probes) are skipped, so the worst real passage is the 0.
+- The negation now also covers two set-ups whose scores are L2 distances but which
+  `_vector_scores_are_distances()` read as similarities, so that their vector ranking entered
+  reversed: an IVF index that records no `distance_metric` (IVF then uses `l2`, and
+  `leann build --backend-name ivf` passes no metric), and a DiskANN `cosine` index (DiskANN
+  searches it as L2 over the normalized vectors and returns that distance).
 - Both searches now return `max(top_k, min(50, complexity))` passages instead of `top_k`,
   because a list's worst passage scores 0, like a passage the list does not hold. For the
   vector search this is the traversal it did before (HNSW already searches
