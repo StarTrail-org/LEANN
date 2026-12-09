@@ -556,7 +556,9 @@ class OllamaChat(LLMInterface):
         logger.debug(f"Sending request to Ollama: {payload}")
         try:
             logger.info("Sending request to Ollama and waiting for response...")
-            response = requests.post(full_url, data=json.dumps(payload))
+            # Connect quickly, but let slow local models take a long time to answer.
+            timeout = kwargs.get("timeout", (10, 600))
+            response = requests.post(full_url, data=json.dumps(payload), timeout=timeout)
             response.raise_for_status()
 
             # The response from Ollama can be a stream of JSON objects, handle this
