@@ -1,12 +1,41 @@
 import os
 import shutil
 import sqlite3
+from codecs import BOM_UTF8, BOM_UTF16_BE, BOM_UTF16_LE, BOM_UTF32_BE, BOM_UTF32_LE
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from llama_index.core import Document
 from llama_index.core.readers.base import BaseReader
+
+# Byte-order marks that make a text file describe its own encoding. UTF-32 is
+# checked before UTF-16 because the little-endian UTF-32 mark starts with the
+# UTF-16 little-endian one.
+_TEXT_BOMS = (
+    (BOM_UTF32_LE, "utf-32"),
+    (BOM_UTF32_BE, "utf-32"),
+    (BOM_UTF16_LE, "utf-16"),
+    (BOM_UTF16_BE, "utf-16"),
+    (BOM_UTF8, "utf-8-sig"),
+)
+
+
+def _decode_bom_marked(raw: bytes) -> str | None:
+    """Decode ``raw`` with the encoding declared by its byte-order mark.
+
+    Returns ``None`` when the bytes do not start with a known mark, or when
+    the marked encoding rejects the payload (a truncated or otherwise
+    malformed export), so the caller can fall back to its UTF-8 / Windows-1252
+    chain instead of the whole file being dropped from the index.
+    """
+    for bom, encoding in _TEXT_BOMS:
+        if raw.startswith(bom):
+            try:
+                return raw.decode(encoding)
+            except UnicodeDecodeError:
+                return None
+    return None
 
 
 class ChromeHistoryReader(BaseReader):
@@ -594,6 +623,13 @@ class FallbackTextReader(BaseReader):
     — the encoding most Latin-1-era editors actually wrote — and finally
     to UTF-8 with replacement characters, so it never raises on
     undecodable bytes and never silently loses text.
+
+    A file that starts with a byte-order mark declares its own encoding, so
+    that declaration is honoured before the UTF-8/cp1252 chain is tried. The
+    chain cannot handle it: UTF-16 and UTF-32 exports (Windows Notepad's
+    "Unicode", Excel's "Unicode Text") are accepted by the cp1252 guess and
+    indexed as mojibake, and a UTF-8 BOM survives UTF-8 decoding as a leading
+    U+FEFF in the first chunk.
     """
 
     def load_data(
@@ -601,6 +637,9 @@ class FallbackTextReader(BaseReader):
     ) -> list[Document]:
         path = Path(file_path)
         raw = path.read_bytes()
+        text = _decode_bom_marked(raw)
+        if text is not None:
+            return [Document(text=text, metadata=dict(extra_info or {}))]
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
