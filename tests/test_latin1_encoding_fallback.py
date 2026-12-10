@@ -9,6 +9,9 @@ FallbackTextReader, which falls back to cp1252 with a one-line warning.
 Offline: no network, no model downloads.
 """
 
+from codecs import BOM_UTF8, BOM_UTF16_BE, BOM_UTF16_LE, BOM_UTF32_LE
+
+import pytest
 from leann.cli import TEXT_FILE_EXTRACTOR
 from leann.readers import FallbackTextReader
 from llama_index.core import SimpleDirectoryReader
@@ -73,3 +76,46 @@ def test_text_file_extractor_covers_plain_text_extensions():
     for ext in (".txt", ".md", ".py", ".json", ".yaml", ".html", ".sh"):
         assert ext in TEXT_FILE_EXTRACTOR
         assert isinstance(TEXT_FILE_EXTRACTOR[ext], FallbackTextReader)
+
+
+def test_utf16le_with_bom_decodes_as_utf16(tmp_path, capsys):
+    doc, out = _load(tmp_path, "recette.txt", BOM_UTF16_LE + TEXT.encode("utf-16-le"), capsys)
+    assert doc.text == TEXT
+    assert "not valid UTF-8" not in out
+
+
+def test_utf16be_with_bom_decodes_as_utf16(tmp_path, capsys):
+    doc, out = _load(tmp_path, "recette.txt", BOM_UTF16_BE + TEXT.encode("utf-16-be"), capsys)
+    assert doc.text == TEXT
+    assert "not valid UTF-8" not in out
+
+
+def test_utf32le_with_bom_decodes_as_utf32(tmp_path, capsys):
+    doc, out = _load(tmp_path, "recette.txt", BOM_UTF32_LE + TEXT.encode("utf-32-le"), capsys)
+    assert doc.text == TEXT
+    assert "not valid UTF-8" not in out
+
+
+def test_utf8_with_bom_strips_the_mark(tmp_path, capsys):
+    doc, out = _load(tmp_path, "recette.txt", BOM_UTF8 + TEXT.encode("utf-8"), capsys)
+    assert doc.text == TEXT
+    assert not doc.text.startswith("\ufeff")
+    assert "not valid UTF-8" not in out
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        BOM_UTF16_LE + b"\x00",  # odd number of bytes
+        BOM_UTF8 + b"\x80\x81",  # invalid UTF-8 continuation
+        BOM_UTF16_LE + b"\x00\xd8a\x00",  # unpaired surrogate
+        BOM_UTF16_LE + b"\x01\x02\x03",  # odd tail after the mark
+    ],
+    ids=["utf16-truncated", "utf8-malformed", "unpaired-surrogate", "utf16-odd-tail"],
+)
+def test_malformed_bom_falls_back_instead_of_raising(tmp_path, capsys, raw):
+    # A mark that does not decode must not take the file out of the index: the
+    # reader falls through to the cp1252 chain and still returns its text.
+    doc, out = _load(tmp_path, "broken.txt", raw, capsys)
+    assert doc.text
+    assert "not valid UTF-8" in out
