@@ -21,20 +21,26 @@ _TEXT_BOMS = (
 )
 
 
-def _decode_bom_marked(raw: bytes) -> str | None:
+def _decode_bom_marked(raw: bytes, path: Path) -> str | None:
     """Decode ``raw`` with the encoding declared by its byte-order mark.
 
-    Returns ``None`` when the bytes do not start with a known mark, or when
-    the marked encoding rejects the payload (a truncated or otherwise
-    malformed export), so the caller can fall back to its UTF-8 / Windows-1252
-    chain instead of the whole file being dropped from the index.
+    Returns ``None`` when the bytes do not start with a known mark, so the
+    caller falls back to its UTF-8 / Windows-1252 chain. A marked file that
+    does not decode cleanly (a truncated or otherwise malformed export) is
+    still read with its declared encoding, replacing only the bad bytes: the
+    mark is strong evidence, and handing UTF-16 or UTF-32 bytes to the cp1252
+    fallback would index the whole document as mojibake to save one character.
     """
     for bom, encoding in _TEXT_BOMS:
         if raw.startswith(bom):
             try:
                 return raw.decode(encoding)
             except UnicodeDecodeError:
-                return None
+                print(
+                    f"⚠️  {path} has a {encoding} byte-order mark but is not valid "
+                    "in that encoding; reading it with replacement characters."
+                )
+                return raw.decode(encoding, errors="replace")
     return None
 
 
@@ -637,7 +643,7 @@ class FallbackTextReader(BaseReader):
     ) -> list[Document]:
         path = Path(file_path)
         raw = path.read_bytes()
-        text = _decode_bom_marked(raw)
+        text = _decode_bom_marked(raw, path)
         if text is not None:
             return [Document(text=text, metadata=dict(extra_info or {}))]
         try:

@@ -106,16 +106,20 @@ def test_utf8_with_bom_strips_the_mark(tmp_path, capsys):
 @pytest.mark.parametrize(
     "raw",
     [
-        BOM_UTF16_LE + b"\x00",  # odd number of bytes
-        BOM_UTF8 + b"\x80\x81",  # invalid UTF-8 continuation
-        BOM_UTF16_LE + b"\x00\xd8a\x00",  # unpaired surrogate
-        BOM_UTF16_LE + b"\x01\x02\x03",  # odd tail after the mark
+        BOM_UTF16_LE + TEXT.encode("utf-16-le") + b"\x00",  # one stray trailing byte
+        BOM_UTF16_LE + b"\x00\xd8" + TEXT.encode("utf-16-le"),  # unpaired surrogate
+        BOM_UTF8 + TEXT.encode("utf-8") + b"\x80\x81",  # invalid UTF-8 continuation
+        BOM_UTF32_LE + TEXT.encode("utf-32-le") + b"\x00",  # odd tail after the text
     ],
-    ids=["utf16-truncated", "utf8-malformed", "unpaired-surrogate", "utf16-odd-tail"],
+    ids=["utf16-odd-tail", "utf16-unpaired-surrogate", "utf8-malformed", "utf32-odd-tail"],
 )
-def test_malformed_bom_falls_back_instead_of_raising(tmp_path, capsys, raw):
-    # A mark that does not decode must not take the file out of the index: the
-    # reader falls through to the cp1252 chain and still returns its text.
+def test_malformed_bom_keeps_the_text_with_replacement(tmp_path, capsys, raw):
+    # A marked file that does not decode cleanly must keep its text: the
+    # declared encoding is honoured with only the bad bytes replaced. Falling
+    # through to cp1252 would turn the whole UTF-16 / UTF-32 document into
+    # mojibake to save one character.
     doc, out = _load(tmp_path, "broken.txt", raw, capsys)
-    assert doc.text
-    assert "not valid UTF-8" in out
+    assert TEXT in doc.text
+    assert "\ufffd" in doc.text
+    assert "not valid UTF-8" not in out
+    assert "byte-order mark" in out
