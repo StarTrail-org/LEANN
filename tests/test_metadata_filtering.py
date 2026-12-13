@@ -9,12 +9,13 @@ import os
 
 # Import the modules we're testing
 import sys
+from typing import cast
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../packages/leann-core/src"))
 
 from leann.api import PassageManager, SearchResult
-from leann.metadata_filter import MetadataFilterEngine
+from leann.metadata_filter import MetadataFilterEngine, MetadataFilters
 
 
 class TestMetadataFilterEngine:
@@ -283,7 +284,9 @@ class TestMetadataFilterEngine:
             {"chapter": [1, 2]},
             {"chapter": None},
         ]:
-            result = self.engine.apply_filters(self.sample_results, bad_spec)
+            # Deliberately malformed spec: cast past the type checker so the
+            # runtime guard is what gets exercised.
+            result = self.engine.apply_filters(self.sample_results, cast(MetadataFilters, bad_spec))
             assert result == []
 
     def test_empty_results_list(self):
