@@ -18,6 +18,7 @@ from llama_index.core.node_parser import SentenceSplitter
 from tqdm import tqdm
 
 from .api import Fts5BM25Index, LeannBuilder, LeannChat, LeannSearcher
+from .chat import ChatError
 from .embedding_server_manager import EmbeddingServerManager
 from .index_offsets import load_offset_map
 from .interactive_utils import create_cli_session
@@ -3769,17 +3770,21 @@ Examples:
 
         def _ask_once(prompt: str) -> None:
             query_start_time = time.time()
-            response = chat.ask(
-                prompt,
-                top_k=args.top_k,
-                complexity=args.complexity,
-                beam_width=args.beam_width,
-                prune_ratio=args.prune_ratio,
-                recompute_embeddings=args.recompute_embeddings,
-                pruning_strategy=args.pruning_strategy,
-                metadata_filters=metadata_filters,
-                llm_kwargs=llm_kwargs,
-            )
+            try:
+                response = chat.ask(
+                    prompt,
+                    top_k=args.top_k,
+                    complexity=args.complexity,
+                    beam_width=args.beam_width,
+                    prune_ratio=args.prune_ratio,
+                    recompute_embeddings=args.recompute_embeddings,
+                    pruning_strategy=args.pruning_strategy,
+                    metadata_filters=metadata_filters,
+                    llm_kwargs=llm_kwargs,
+                )
+            except ChatError as e:
+                print(f"Error: {e}")
+                return
             query_completion_time = time.time() - query_start_time
             print(f"LEANN: {response}")
             print(f"The query took {query_completion_time:.3f} seconds to finish")
@@ -4068,7 +4073,11 @@ Examples:
             print("📚 Local search only (no Serper API key)")
 
         print(f"\n🔍 Question: {query}\n")
-        answer = agent.run(query, top_k=args.top_k)
+        try:
+            answer = agent.run(query, top_k=args.top_k)
+        except ChatError as e:
+            print(f"Error: {e}")
+            return
         print(f"\n✅ Final Answer:\n{answer}\n")
 
         if agent.search_history:

@@ -17,7 +17,7 @@ import re
 from typing import Any
 
 from .api import LeannSearcher, SearchResult
-from .chat import LLMInterface, get_llm
+from .chat import ChatError, LLMInterface, get_llm
 from .web_search import WebSearcher
 
 logger = logging.getLogger(__name__)
@@ -198,7 +198,15 @@ class ReActAgent:
             prompt = self._create_react_prompt(question, iteration, previous_observations)
 
             logger.info("Getting LLM reasoning...")
-            response = self.llm.ask(prompt)
+            try:
+                response = self.llm.ask(prompt)
+            except ChatError as e:
+                # A provider failure is not an answer: stop instead of
+                # parsing the error as a final answer and discarding the
+                # observations gathered so far.
+                raise ChatError(
+                    f"LLM call failed on iteration {iteration}/{self.max_iterations}: {e}"
+                ) from e
 
             thought, action = self._parse_llm_response(response)
             logger.info(f"Thought: {thought}")
@@ -293,7 +301,10 @@ All search results:
 
 Provide your final answer now.
 """
-        final_answer = self.llm.ask(final_prompt)
+        try:
+            final_answer = self.llm.ask(final_prompt)
+        except ChatError as e:
+            raise ChatError(f"LLM call failed while producing the final answer: {e}") from e
         return final_answer.strip()
 
 

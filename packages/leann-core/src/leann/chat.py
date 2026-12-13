@@ -439,6 +439,16 @@ def _report_token_usage(usage: Any, emit: Callable[[str], Any]) -> None:
     )
 
 
+class ChatError(RuntimeError):
+    """Raised when an LLM provider call fails.
+
+    Bindings raise this instead of returning an error string, so callers
+    (e.g. the ReAct loop) can never mistake a provider failure for a
+    normal answer. The original provider exception is chained as
+    ``__cause__``.
+    """
+
+
 class LLMInterface(ABC):
     """Abstract base class for a generic Language Model (LLM) interface."""
 
@@ -571,7 +581,7 @@ class OllamaChat(LLMInterface):
             return full_response
         except requests.exceptions.RequestException as e:
             logger.error(f"Error communicating with Ollama: {e}")
-            return f"Error: Could not get a response from Ollama. Details: {e}"
+            raise ChatError(f"Could not get a response from Ollama. Details: {e}") from e
 
 
 class HFChat(LLMInterface):
@@ -807,7 +817,7 @@ class GeminiChat(LLMInterface):
             return response_text.strip()
         except Exception as e:
             logger.error(f"Error communicating with Gemini: {e}")
-            return f"Error: Could not get a response from Gemini. Details: {e}"
+            raise ChatError(f"Could not get a response from Gemini. Details: {e}") from e
 
 
 class OpenAIChat(LLMInterface):
@@ -892,7 +902,7 @@ class OpenAIChat(LLMInterface):
             return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with OpenAI: {e}")
-            return f"Error: Could not get a response from OpenAI. Details: {e}"
+            raise ChatError(f"Could not get a response from OpenAI. Details: {e}") from e
 
 
 class AnthropicChat(LLMInterface):
@@ -971,7 +981,7 @@ class AnthropicChat(LLMInterface):
             return response_text.strip()
         except Exception as e:
             logger.error(f"Error communicating with Anthropic: {e}")
-            return f"Error: Could not get a response from Anthropic. Details: {e}"
+            raise ChatError(f"Could not get a response from Anthropic. Details: {e}") from e
 
 
 class MiniMaxChat(LLMInterface):
@@ -1037,7 +1047,7 @@ class MiniMaxChat(LLMInterface):
             return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with MiniMax: {e}")
-            return f"Error: Could not get a response from MiniMax. Details: {e}"
+            raise ChatError(f"Could not get a response from MiniMax. Details: {e}") from e
 
 
 class NovitaChat(LLMInterface):
@@ -1105,7 +1115,7 @@ class NovitaChat(LLMInterface):
             return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with Novita: {e}")
-            return f"Error: Could not get a response from Novita. Details: {e}"
+            raise ChatError(f"Could not get a response from Novita. Details: {e}") from e
 
 
 class AtlasCloudChat(LLMInterface):
@@ -1162,7 +1172,7 @@ class AtlasCloudChat(LLMInterface):
             return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with Atlas Cloud: {e}")
-            return f"Error: Could not get a response from Atlas Cloud. Details: {e}"
+            raise ChatError(f"Could not get a response from Atlas Cloud. Details: {e}") from e
 
 
 class LiteLLMChat(LLMInterface):
@@ -1265,7 +1275,7 @@ class LiteLLMChat(LLMInterface):
             return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with LiteLLM: {e}")
-            return f"Error: Could not get a response from LiteLLM. Details: {e}"
+            raise ChatError(f"Could not get a response from LiteLLM. Details: {e}") from e
 
 
 class SimulatedChat(LLMInterface):
