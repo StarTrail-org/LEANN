@@ -853,8 +853,8 @@ class OpenAIChat(LLMInterface):
 
         # Handle max_tokens vs max_completion_tokens based on model
         max_tokens = kwargs.get("max_tokens", 1000)
-        if any(name in self.model for name in ("o1", "o3", "o4", "gpt-5")):
-            # o-series and GPT-5 models use max_completion_tokens
+        if any(name in self.model for name in ("o1", "o3", "o4", "gpt-5", "gpt-6")):
+            # o-series and GPT-5/GPT-6 models use max_completion_tokens
             params["max_completion_tokens"] = max_tokens
             params["temperature"] = 1.0
         else:
@@ -864,11 +864,14 @@ class OpenAIChat(LLMInterface):
         # Handle thinking budget for reasoning models
         thinking_budget = kwargs.get("thinking_budget")
         if thinking_budget and thinking_budget in ["low", "medium", "high"]:
-            # Check if this is an o-series or GPT-5 model (partial match for model names)
+            # Check if this is an o-series or GPT-5/GPT-6 model (partial match for model names)
             o_series_models = ["o3", "o3-mini", "o4-mini", "o1", "o3-pro", "o3-deep-research"]
-            # The gpt-5*-chat variants are not reasoning models
-            is_gpt5_reasoning = "gpt-5" in self.model and "-chat" not in self.model
-            if is_gpt5_reasoning or any(model in self.model for model in o_series_models):
+            # The gpt-5*-chat and gpt-6*-chat variants are not reasoning models
+            is_gpt_reasoning = (
+                any(prefix in self.model for prefix in ("gpt-5", "gpt-6"))
+                and "-chat" not in self.model
+            )
+            if is_gpt_reasoning or any(model in self.model for model in o_series_models):
                 # Use the correct OpenAI reasoning parameter format
                 params["reasoning_effort"] = thinking_budget
                 logger.info(f"Applied reasoning_effort={thinking_budget} to model {self.model}")

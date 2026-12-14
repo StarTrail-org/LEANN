@@ -39,7 +39,19 @@ def _sent_params(mock_openai_cls, model, **kwargs):
     return create.call_args.kwargs
 
 
-@pytest.mark.parametrize("model", ["gpt-5", "gpt-5-mini", "gpt-5.4", "openai/gpt-5.5"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-5.4",
+        "openai/gpt-5.5",
+        "gpt-6-luna",
+        "gpt-6.1-terra",
+        "gpt-6.2-sol",
+        "openai/gpt-6.1-sol",
+    ],
+)
 @patch("openai.OpenAI")
 def test_gpt5_uses_max_completion_tokens_and_default_temperature(mock_openai_cls, model):
     params = _sent_params(mock_openai_cls, model, max_tokens=256)
@@ -58,7 +70,19 @@ def test_non_reasoning_model_keeps_max_tokens(mock_openai_cls):
     assert params["temperature"] == 0.7
 
 
-@pytest.mark.parametrize("model", ["gpt-5", "gpt-5-mini", "gpt-5.4", "openai/gpt-5.5"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-5.4",
+        "openai/gpt-5.5",
+        "gpt-6-luna",
+        "gpt-6.1-terra",
+        "gpt-6.2-sol",
+        "openai/gpt-6.1-sol",
+    ],
+)
 @patch("openai.OpenAI")
 def test_gpt5_thinking_budget_sets_reasoning_effort(mock_openai_cls, model):
     params = _sent_params(mock_openai_cls, model, thinking_budget="high")
