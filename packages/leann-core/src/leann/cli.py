@@ -40,6 +40,40 @@ from .settings import (
 from .sync import DEFAULT_INDEX_EXTENSIONS, FileSynchronizer, parse_include_extensions
 
 
+class MetadataFilterError(ValueError):
+    """A `--metadata-filters` value that cannot be used as given.
+
+    Carries the message shown to the user, without the "Error: " prefix the
+    callers add.
+    """
+
+
+def parse_metadata_filters(raw_filters: Optional[str]) -> Optional[dict[str, dict[str, Any]]]:
+    """Parse and validate the `--metadata-filters` JSON string.
+
+    Returns the parsed filters, or None when nothing was passed. Raises
+    MetadataFilterError when the value is unusable, so `leann search` and
+    `leann ask` reject it identically and fail before doing any real work.
+
+    A per-field value must itself be an operator dict, e.g. {"chapter": {"<=": 5}}.
+    A bare value like {"chapter": 5} used to reach the filter engine and crash the
+    search with AttributeError (#540).
+    """
+    if not raw_filters:
+        return None
+    try:
+        filters = json.loads(raw_filters)
+    except json.JSONDecodeError as e:
+        raise MetadataFilterError(f"--metadata-filters is not valid JSON: {e}") from e
+    if not isinstance(filters, dict) or any(
+        not isinstance(spec, dict) for spec in filters.values()
+    ):
+        raise MetadataFilterError(
+            '--metadata-filters must be a JSON object, e.g. \'{"chapter": {"<=": 5}}\''
+        )
+    return filters
+
+
 def _build_text_file_extractor() -> dict[str, FallbackTextReader]:
     """Map plain-text extensions to a reader that preserves non-UTF-8 text.
 
@@ -2261,6 +2295,22 @@ Examples:
         except Exception:
             return None
 
+    def _existing_index_backend_name(self, index_path: str) -> Optional[str]:
+        """Return the backend_name recorded in an existing index's meta.json.
+
+        Returns None when the index doesn't exist yet. Incremental updates
+        must rebuild with the SAME backend — the parser default (hnsw) would
+        otherwise mismatch an IVF/DiskANN index and update_index rejects it.
+        """
+        meta_path = Path(index_path).with_suffix(".leann.meta.json")
+        if not meta_path.exists():
+            return None
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                return json.load(f).get("backend_name")
+        except Exception:
+            return None
+
     @staticmethod
     def _backend_build_options(args) -> dict[str, Any]:
         """--graph-degree/--complexity/--num-threads when given; otherwise each backend keeps
@@ -2281,8 +2331,17 @@ Examples:
                 f"Note: --id-scheme={args.id_scheme} ignored — index '{args.index_name}' "
                 f"was built with passage_id_scheme={existing_scheme!r}, keeping that."
             )
+        # Same rule for the backend: an IVF/DiskANN index updated with the
+        # parser-default hnsw builder fails inside update_index every rerun.
+        existing_backend = self._existing_index_backend_name(self.get_index_path(args.index_name))
+        backend_name = existing_backend or args.backend_name
+        if existing_backend and args.backend_name != existing_backend:
+            print(
+                f"Note: --backend-name={args.backend_name} ignored — index '{args.index_name}' "
+                f"was built with backend_name={existing_backend!r}, keeping that."
+            )
         return LeannBuilder(
-            backend_name=args.backend_name,
+            backend_name=backend_name,
             embedding_model=args.embedding_model,
             embedding_mode=args.embedding_mode,
             embedding_options=self._build_embedding_options(args) or None,
@@ -3107,6 +3166,8 @@ Examples:
         add_option("--graph-degree", config_or_backend("graph_degree", "graph_degree"))
         add_option("--complexity", config_or_backend("complexity", "complexity"))
         add_option("--num-threads", config_or_backend("num_threads", "num_threads"))
+        # Indexes from before passage_id_scheme was recorded are sequential, the parser default.
+        add_option("--id-scheme", meta.get("passage_id_scheme"))
 
         compact = (
             build_config["compact"]
@@ -3474,23 +3535,11 @@ Examples:
         if args.embedding_prompt_template:
             provider_options["prompt_template"] = args.embedding_prompt_template
 
-        # Parse --metadata-filters JSON string
-        metadata_filters = None
-        raw_filters = getattr(args, "metadata_filters", None)
-        if raw_filters:
-            try:
-                metadata_filters = json.loads(raw_filters)
-                if not isinstance(metadata_filters, dict) or any(
-                    not isinstance(spec, dict) for spec in metadata_filters.values()
-                ):
-                    print(
-                        "Error: --metadata-filters must be a JSON object, "
-                        'e.g. \'{"chapter": {"<=": 5}}\''
-                    )
-                    return
-            except json.JSONDecodeError as e:
-                print(f"Error: --metadata-filters is not valid JSON: {e}")
-                return
+        try:
+            metadata_filters = parse_metadata_filters(getattr(args, "metadata_filters", None))
+        except MetadataFilterError as e:
+            print(f"Error: {e}")
+            return
 
         saved_fd = None
         if json_mode:
@@ -3716,25 +3765,13 @@ Examples:
             if resolved_api_key:
                 llm_config["api_key"] = resolved_api_key
 
-        # Parse --metadata-filters JSON string (mirrors `leann search`).
         # Run before constructing LeannChat so invalid filters fail fast without
         # spinning up an embedding server.
-        metadata_filters = None
-        raw_filters = getattr(args, "metadata_filters", None)
-        if raw_filters:
-            try:
-                metadata_filters = json.loads(raw_filters)
-                if not isinstance(metadata_filters, dict) or any(
-                    not isinstance(spec, dict) for spec in metadata_filters.values()
-                ):
-                    print(
-                        "Error: --metadata-filters must be a JSON object, "
-                        'e.g. \'{"chapter": {"<=": 5}}\''
-                    )
-                    return
-            except json.JSONDecodeError as e:
-                print(f"Error: --metadata-filters is not valid JSON: {e}")
-                return
+        try:
+            metadata_filters = parse_metadata_filters(getattr(args, "metadata_filters", None))
+        except MetadataFilterError as e:
+            print(f"Error: {e}")
+            return
 
         chat = LeannChat(index_path=index_path, llm_config=llm_config)
 
