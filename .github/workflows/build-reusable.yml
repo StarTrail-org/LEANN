@@ -645,38 +645,47 @@ jobs:
           unset LD_LIBRARY_PATH MKLROOT
           source .venv/bin/activate
           cd "$RUNNER_TEMP"
-          python - <<'PY'
+          cat > diskann_wheel_check.py <<'PY'
           from pathlib import Path
 
           import numpy as np
           from leann import LeannBuilder, LeannSearcher
 
-          # 300 unit vectors (DiskANN warns below its 256 PQ centroids); PQ training calls BLAS.
-          vecs = np.random.default_rng(0).standard_normal((300, 16)).astype(np.float32)
-          vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)
-          b = LeannBuilder(backend_name="diskann", dimensions=16, is_compact=False, is_recompute=False)
-          for i in range(len(vecs)):
-              b.add_text(f"passage {i}")
-          b.build_index_from_arrays("diskann_check.leann", [str(i) for i in range(len(vecs))], vecs)
 
-          with LeannSearcher("diskann_check.leann", recompute_embeddings=False, enable_warmup=False) as s:
-              labels = s.backend_impl.search(vecs[7:8], top_k=3)["labels"][0]
+          def main():
+              # 300 unit vectors (DiskANN warns below its 256 PQ centroids); PQ training calls BLAS.
+              vecs = np.random.default_rng(0).standard_normal((300, 16)).astype(np.float32)
+              vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)
+              b = LeannBuilder(backend_name="diskann", dimensions=16, is_compact=False, is_recompute=False)
+              for i in range(len(vecs)):
+                  b.add_text(f"passage {i}")
+              b.build_index_from_arrays("diskann_check.leann", [str(i) for i in range(len(vecs))], vecs)
 
-          assert labels[0] == "7", labels
+              with LeannSearcher("diskann_check.leann", recompute_embeddings=False, enable_warmup=False) as s:
+                  labels = s.backend_impl.search(vecs[7:8], top_k=3)["labels"][0]
 
-          # is_recompute=True, the CLI default, partitions the graph with the partitioner and
-          # index_relayout tools from the wheel and replaces _disk.index with the partitioned graph.
-          # That graph holds no vectors, so searching it needs the embedding server and a model.
-          b = LeannBuilder(backend_name="diskann", dimensions=16, is_compact=False, is_recompute=True)
-          for i in range(len(vecs)):
-              b.add_text(f"passage {i}")
-          b.build_index_from_arrays("diskann_recompute.leann", [str(i) for i in range(len(vecs))], vecs)
+              assert labels[0] == "7", labels
 
-          names = {p.name for p in Path().glob("diskann_recompute_*")}
-          assert {"diskann_recompute_disk_graph.index", "diskann_recompute_partition.bin"} <= names, names
-          assert "diskann_recompute_disk.index" not in names, names
-          print("diskann wheel check ok")
+              # is_recompute=True, the CLI default, partitions the graph with the partitioner and
+              # index_relayout tools from the wheel and replaces _disk.index with the partitioned graph.
+              # That graph holds no vectors, so searching it needs the embedding server and a model.
+              b = LeannBuilder(backend_name="diskann", dimensions=16, is_compact=False, is_recompute=True)
+              for i in range(len(vecs)):
+                  b.add_text(f"passage {i}")
+              b.build_index_from_arrays("diskann_recompute.leann", [str(i) for i in range(len(vecs))], vecs)
+
+              names = {p.name for p in Path().glob("diskann_recompute_*")}
+              assert {"diskann_recompute_disk_graph.index", "diskann_recompute_partition.bin"} <= names, names
+              assert "diskann_recompute_disk.index" not in names, names
+              print("diskann wheel check ok")
+
+
+          # The build runs in a child process. Under forkserver, Python 3.14's default on Linux, the child
+          # imports this file again, so it must be a real file and must not build on import.
+          if __name__ == "__main__":
+              main()
           PY
+          python diskann_wheel_check.py
 
       - name: Run tests with pytest
         env:

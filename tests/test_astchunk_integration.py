@@ -642,6 +642,192 @@ class TestASTContentExtraction:
         assert [c["text"] for c in chunks] == [code]
 
 
+def _ast_chunk_texts(
+    code: str, file_path: str, astchunk_output: list, ast_chunk_size: int = 512
+) -> list[str]:
+    """Texts that create_text_chunks makes from the given astchunk output."""
+    mock_builder = Mock()
+    mock_builder.chunkify.return_value = astchunk_output
+    mock_astchunk = Mock()
+    mock_astchunk.ASTChunkBuilder = Mock(return_value=mock_builder)
+    with patch.dict("sys.modules", {"astchunk": mock_astchunk}):
+        chunks = create_text_chunks(
+            [MockDocument(code, file_path)], use_ast_chunking=True, ast_chunk_size=ast_chunk_size
+        )
+    return [c["text"] for c in chunks]
+
+
+class TestASTLineNumbers:
+    """Each line of an AST chunk is prefixed with its line number in the file."""
+
+    def test_lines_are_numbered_from_one(self):
+        """astchunk's start_line_no is a 0-based row, so row 0 is line 1."""
+        code = "import os\n\n\nclass Shapes:\n    def area(self):\n        return 1\n"
+        # astchunk's chunks for this code with max_chunk_size=30
+        astchunk_output = [
+            {"content": "import os", "metadata": {"start_line_no": 0, "end_line_no": 0}},
+            {"content": "class Shapes:", "metadata": {"start_line_no": 3, "end_line_no": 3}},
+            {
+                "content": "    def area(self):\n        return 1",
+                "metadata": {"start_line_no": 4, "end_line_no": 5},
+            },
+        ]
+
+        texts = _ast_chunk_texts(code, "/test/shapes.py", astchunk_output)
+
+        assert texts == [
+            "1|import os",
+            "4|class Shapes:",
+            "5|def area(self):\n6|        return 1",
+        ]
+
+    def test_chunk_starting_with_a_line_break_keeps_its_numbers(self):
+        """A chunk whose text starts with a line break (a docstring body) is not shifted up."""
+        code = 'def greet():\n    """\n    Say hello.\n    """\n    return 1\n'
+        # astchunk's chunks for this code with max_chunk_size=11; the third starts after '"""'
+        astchunk_output = [
+            {"content": "def greet():", "metadata": {"start_line_no": 0, "end_line_no": 0}},
+            {"content": '    """', "metadata": {"start_line_no": 1, "end_line_no": 1}},
+            {
+                "content": " " * 7 + "\n    Say hello.\n    ",
+                "metadata": {"start_line_no": 1, "end_line_no": 3},
+            },
+            {
+                "content": '    """\n    return 1',
+                "metadata": {"start_line_no": 3, "end_line_no": 4},
+            },
+        ]
+
+        texts = _ast_chunk_texts(code, "/test/greet.py", astchunk_output)
+
+        assert texts == [
+            "1|def greet():",
+            '2|"""',
+            "2|\n3|    Say hello.",
+            '4|"""\n5|    return 1',
+        ]
+
+
+class TestASTMissingText:
+    """Source text that astchunk puts in no chunk is added, byte for byte in its columns."""
+
+    def test_dropped_docstring_is_added(self):
+        """astchunk drops a docstring larger than max_chunk_size; its text is added."""
+        code = (
+            "def area(r):\n"
+            '    """Return the area of a circle.\n'
+            "\n"
+            "    The radius r is a float.\n"
+            "    The result is in square units.\n"
+            '    """\n'
+            "    return 3.14159 * r * r\n"
+        )
+        # astchunk's chunk for this code with max_chunk_size=50: the docstring text is in none
+        astchunk_output = [
+            {
+                "content": 'def area(r):\n    """\n\n\n\n    """\n    return 3.14159 * r * r',
+                "metadata": {"start_line_no": 0, "end_line_no": 6},
+            }
+        ]
+
+        texts = _ast_chunk_texts(code, "/test/area.py", astchunk_output, ast_chunk_size=50)
+
+        assert texts == [
+            '1|def area(r):\n2|    """\n3|\n4|\n5|\n6|    """\n7|    return 3.14159 * r * r',
+            "2|Return the area of a circle.\n3|\n4|    The radius r is a float.",
+            "5|The result is in square units.",
+        ]
+
+    def test_long_dropped_string_is_cut_into_pieces_within_the_size(self):
+        """A dropped string on a long line is added alone, in pieces of at most max_chunk_size."""
+        code = 'var a=1,s="the quick brown fox jumps over the lazy dog",b=2;\n'
+        # astchunk's chunks for this code with max_chunk_size=12: the string's text is in none
+        astchunk_output = [
+            {
+                "content": 'var a=1,s="' + " " * 43 + '"',
+                "metadata": {"start_line_no": 0, "end_line_no": 0},
+            },
+            {"content": " " * 55 + ",b=2;", "metadata": {"start_line_no": 0, "end_line_no": 0}},
+        ]
+
+        texts = _ast_chunk_texts(code, "/test/min.js", astchunk_output, ast_chunk_size=12)
+
+        assert texts == [
+            '1|var a=1,s="' + " " * 43 + '"',
+            "1|,b=2;",
+            "1|the quick brow",
+            "1|n fox jumps ove",
+            "1|r the lazy dog",
+        ]
+
+    def test_text_after_non_ascii_characters_is_placed_by_byte_column(self):
+        """astchunk's columns count UTF-8 bytes, so "ë", "Å" and "ö" each take two."""
+        code = 'names = ("Zoë", "Ångström", "the quick brown fox jumps")\n'
+        # astchunk's chunks for this code with max_chunk_size=12: the last string's text is in none
+        astchunk_output = [
+            {"content": "names =", "metadata": {"start_line_no": 0, "end_line_no": 0}},
+            {"content": " " * 8 + '("Zoë",', "metadata": {"start_line_no": 0, "end_line_no": 0}},
+            {
+                "content": " " * 17 + '"Ångström"',
+                "metadata": {"start_line_no": 0, "end_line_no": 0},
+            },
+            {
+                "content": " " * 29 + ', "' + " " * 25 + '")',
+                "metadata": {"start_line_no": 0, "end_line_no": 0},
+            },
+        ]
+
+        texts = _ast_chunk_texts(code, "/test/names.py", astchunk_output, ast_chunk_size=12)
+
+        assert texts == [
+            "1|names =",
+            '1|("Zoë",',
+            '1|"Ångström"',
+            '1|, "' + " " * 25 + '")',
+            "1|the quick brow",
+            "1|n fox jumps",
+        ]
+
+    def test_a_line_of_code_ends_an_added_chunk(self):
+        """Missing text on both sides of a held line of code goes to separate chunks."""
+        code = '"""aaa\nbbb\nccc\nddd"""\nx = 1\n"""eee\nfff\nggg\nhhh"""\n'
+        # astchunk's chunks for this code with max_chunk_size=10: the strings' text is in none
+        astchunk_output = [
+            {"content": '"""\n\n\n   """', "metadata": {"start_line_no": 0, "end_line_no": 3}},
+            {"content": "x = 1", "metadata": {"start_line_no": 4, "end_line_no": 4}},
+            {"content": '"""\n\n\n   """', "metadata": {"start_line_no": 5, "end_line_no": 8}},
+        ]
+
+        texts = _ast_chunk_texts(code, "/test/notes.py", astchunk_output, ast_chunk_size=10)
+
+        assert texts == [
+            '1|"""\n2|\n3|\n4|   """',
+            "1|aaa\n2|bbb\n3|ccc",
+            "4|ddd",
+            "5|x = 1",
+            '6|"""\n7|\n8|\n9|   """',
+            "6|eee\n7|fff\n8|ggg",
+            "9|hhh",
+        ]
+
+    def test_nothing_is_added_when_every_byte_is_held(self):
+        """A line split between two chunks, and a byte-order mark, add no chunk."""
+        code = "\ufeffdef area(r):\n    return 3.14159 * r * r\n"
+        # astchunk's chunks for this code with max_chunk_size=12; the tree starts after the mark
+        astchunk_output = [
+            {"content": "   def area(r):", "metadata": {"start_line_no": 0, "end_line_no": 0}},
+            {"content": "    return", "metadata": {"start_line_no": 1, "end_line_no": 1}},
+            {
+                "content": " " * 11 + "3.14159 * r * r",
+                "metadata": {"start_line_no": 1, "end_line_no": 1},
+            },
+        ]
+
+        texts = _ast_chunk_texts(code, "/test/area.py", astchunk_output, ast_chunk_size=12)
+
+        assert texts == ["1|def area(r):", "2|return", "2|3.14159 * r * r"]
+
+
 class TestASTMetadataPreservation:
     """Test metadata preservation in AST chunk dictionaries.
 
@@ -662,17 +848,15 @@ class TestASTMetadataPreservation:
         This will FAIL because current code returns list[str], not list[dict].
         """
         # Create mock document with rich metadata
-        python_code = '''
+        python_code = """
 def calculate_sum(numbers):
-    """Calculate sum of numbers."""
     return sum(numbers)
 
-class DataProcessor:
-    """Process data records."""
 
+class DataProcessor:
     def process(self, data):
         return [x * 2 for x in data]
-'''
+"""
         doc = MockDocument(
             python_code,
             file_path="/project/src/utils.py",
@@ -764,17 +948,16 @@ class DataProcessor:
 
         This will FAIL because current code returns list[str], not list[dict].
         """
-        python_code = '''
+        python_code = """
 def function_one():
-    """First function."""
     x = 1
     y = 2
     return x + y
 
+
 def function_two():
-    """Second function."""
     return 42
-'''
+"""
         doc = MockDocument(
             python_code,
             file_path="/test/code.py",
