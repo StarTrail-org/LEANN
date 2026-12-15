@@ -1315,7 +1315,10 @@ class LeannBuilder:
                         passages_file=str(meta_path),
                         distance_metric=distance_metric,
                         use_daemon=False,
-                        enable_warmup=False,
+                        # Load the model before the server takes requests: index.add() below
+                        # gives each fetch 30 s and aborts the process when a distance reply
+                        # does not come, while start_server() waits up to 120 s for warm-up.
+                        enable_warmup=True,
                         provider_options=passage_provider_options,
                     )
                     if not server_started:
