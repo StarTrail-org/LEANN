@@ -198,3 +198,27 @@ def test_hnsw_append_after_a_skipped_empty_chunk_keeps_every_passage(tmp_path):
 
     assert _text_of(index, "2") == "c"
     assert _texts_by_label(index, 3) == ["a", "c", "d"]
+
+
+def test_explicit_and_positional_ids_in_one_batch_cannot_collide(tmp_path, monkeypatch):
+    """Regression: an explicit ID kept by a batch was invisible to the
+    positional fill, so a positional chunk could be stamped with the same ID —
+    two passages sharing one offset-map key and one backend label."""
+    index = tmp_path / "docs.leann"
+    _build(index, "abc")
+    calls = _fake_ivf_updates(monkeypatch)
+
+    # Remove "0" and "2" first, then add: explicit "0" (now free) plus a
+    # positional chunk. Before the fix the positional chunk was also stamped
+    # "0", producing duplicate passage IDs.
+    with patch.object(api, "compute_embeddings", side_effect=_embed):
+        builder = _builder()
+        builder.add_text("d", metadata={"id": "0"})
+        builder.add_text("e")
+        builder.update_index(str(index), remove_passage_ids=["0", "2"])
+
+    assert calls["add"] == [["0", "2"]]
+    assert _offset_ids(index) == ["0", "1", "2"]
+    assert _text_of(index, "0") == "d"
+    assert _text_of(index, "1") == "b"
+    assert _text_of(index, "2") == "e"
