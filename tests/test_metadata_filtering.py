@@ -13,7 +13,9 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../packages/leann-core/src"))
 
+import pytest
 from leann.api import PassageManager, SearchResult
+from leann.cli import MetadataFilterError, parse_metadata_filters
 from leann.metadata_filter import MetadataFilterEngine
 
 
@@ -283,7 +285,12 @@ class TestMetadataFilterEngine:
             {"chapter": [1, 2]},
             {"chapter": None},
         ]:
-            result = self.engine.apply_filters(self.sample_results, bad_spec)
+            # Passing a malformed spec is the point of this test, so the
+            # deliberate type violation is silenced rather than fixed.
+            result = self.engine.apply_filters(
+                self.sample_results,
+                bad_spec,  # ty: ignore[invalid-argument-type]
+            )
             assert result == []
 
     def test_empty_results_list(self):
@@ -365,58 +372,52 @@ class TestPassageManagerFiltering:
 
 
 class TestCLIMetadataFilterParsing:
-    """Tests for CLI --metadata-filters argument parsing."""
+    """Tests for CLI --metadata-filters argument parsing.
 
-    def _parse_metadata_filters(self, raw_filters):
-        """Mirror the parsing logic from cli.py search_documents."""
-        import json
-
-        if not raw_filters:
-            return None
-        try:
-            parsed = json.loads(raw_filters)
-            if not isinstance(parsed, dict):
-                return "error: not a dict"
-            if any(not isinstance(spec, dict) for spec in parsed.values()):
-                return "error: not a dict"
-            return parsed
-        except json.JSONDecodeError as e:
-            return f"error: {e}"
+    These call leann.cli.parse_metadata_filters directly -- the function the
+    `leann search` and `leann ask` handlers use. An earlier version of this
+    class reimplemented the parsing logic in a local helper, so the CLI guard
+    could be deleted with every test still passing.
+    """
 
     def test_valid_equality_filter(self):
-        raw = '{"genre": {"==": "fiction"}}'
-        result = self._parse_metadata_filters(raw)
-        assert result == {"genre": {"==": "fiction"}}
+        assert parse_metadata_filters('{"genre": {"==": "fiction"}}') == {
+            "genre": {"==": "fiction"}
+        }
 
     def test_valid_numeric_range_filter(self):
-        raw = '{"chapter": {"<=": 5}}'
-        result = self._parse_metadata_filters(raw)
-        assert result == {"chapter": {"<=": 5}}
+        assert parse_metadata_filters('{"chapter": {"<=": 5}}') == {"chapter": {"<=": 5}}
 
     def test_valid_compound_filter(self):
         raw = '{"chapter": {"<=": 5}, "genre": {"==": "fiction"}}'
-        result = self._parse_metadata_filters(raw)
-        assert result == {"chapter": {"<=": 5}, "genre": {"==": "fiction"}}
+        assert parse_metadata_filters(raw) == {
+            "chapter": {"<=": 5},
+            "genre": {"==": "fiction"},
+        }
 
     def test_none_returns_none(self):
-        result = self._parse_metadata_filters(None)
-        assert result is None
+        assert parse_metadata_filters(None) is None
 
     def test_empty_string_returns_none(self):
-        result = self._parse_metadata_filters("")
-        assert result is None
+        assert parse_metadata_filters("") is None
 
-    def test_invalid_json_returns_error(self):
-        result = self._parse_metadata_filters("{not valid json}")
-        assert isinstance(result, str) and result.startswith("error:")
+    def test_invalid_json_raises(self):
+        with pytest.raises(MetadataFilterError, match="not valid JSON"):
+            parse_metadata_filters("{not valid json}")
 
-    def test_non_dict_returns_error(self):
-        result = self._parse_metadata_filters("[1, 2, 3]")
-        assert result == "error: not a dict"
+    def test_non_dict_raises(self):
+        with pytest.raises(MetadataFilterError, match="must be a JSON object"):
+            parse_metadata_filters("[1, 2, 3]")
 
-    def test_non_dict_field_spec_returns_error(self):
-        result = self._parse_metadata_filters('{"chapter": 5}')
-        assert result == "error: not a dict"
+    def test_non_dict_field_spec_raises(self):
+        with pytest.raises(MetadataFilterError, match="must be a JSON object"):
+            parse_metadata_filters('{"chapter": 5}')
+
+    def test_error_message_shows_a_usable_example(self):
+        """The message is printed verbatim to the user, so it must stay actionable."""
+        with pytest.raises(MetadataFilterError) as excinfo:
+            parse_metadata_filters('{"chapter": 5}')
+        assert '{"chapter": {"<=": 5}}' in str(excinfo.value)
 
     def test_filters_applied_to_results(self):
         """Test that CLI-parsed filters actually work with MetadataFilterEngine."""
