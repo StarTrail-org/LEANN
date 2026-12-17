@@ -2052,9 +2052,7 @@ Examples:
                 # Check if this is a code file based on source path
                 source_path = doc.metadata.get("source", "")
                 file_path = doc.metadata.get("file_path", "")
-                is_code_file = any(
-                    (source_path or file_path).endswith(ext) for ext in code_file_exts
-                )
+                is_code_file = Path(source_path or file_path).suffix.lower() in code_file_exts
 
                 # For code files, prepend line numbers so chunks carry them
                 if is_code_file:
