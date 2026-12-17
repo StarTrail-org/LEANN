@@ -404,17 +404,31 @@ class Fts5BM25Index(BM25Index):
         self._db_path = db_path
         self._conn: Optional[Any] = None
         self._cjk_ngrams = cjk_ngrams
-        # One shared connection is not safe for concurrent cursors on every
-        # sqlite3 build; serialize access so search() stays thread-safe.
+        # Serializes every access to the shared connection (search,
+        # update, close). Required because check_same_thread=False only
+        # lifts the thread-affinity guard — concurrent cursors on one
+        # connection still need ordering, and on SQLite builds without
+        # serialized mode (THREADSAFE=0/2) the lock is the only protection.
         self._lock = threading.Lock()
 
     def _connect(self):
         import sqlite3
 
         if self._conn is None:
-            # search() is read-only; the connection is shared across threads
-            # (concurrent LeannSearcher.search calls), so it must not be
-            # bound to the creating thread.
+            # The connection is shared across threads (concurrent
+            # LeannSearcher.search calls), so it must not be bound to the
+            # creating thread. Safety does NOT come from search() being
+            # read-only — update() writes on this same connection. The
+            # lock is what makes this safe, not the SQLite build:
+            # serialized mode (THREADSAFE=1) would permit unsynchronized
+            # access, but multi-thread mode (THREADSAFE=2) requires
+            # exactly what the lock already guarantees — that no two
+            # threads touch the connection or its statements at the same
+            # time — and a THREADSAFE=0 build is unsafe in more than one
+            # thread regardless. Do not rely on sqlite3.threadsafety to
+            # detect this — on Python < 3.11 it is hardcoded and says
+            # nothing about the underlying SQLite; check
+            # `PRAGMA compile_options` instead.
             self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
             if self._cjk_ngrams is None:
                 self._cjk_ngrams = bool(self._conn.execute("PRAGMA user_version").fetchone()[0])
