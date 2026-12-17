@@ -9,6 +9,7 @@ import os
 
 # Import the modules we're testing
 import sys
+from typing import Any
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../packages/leann-core/src"))
@@ -279,18 +280,14 @@ class TestMetadataFilterEngine:
         filter_spec.items() unguarded, so any non-dict spec crashed the
         search with AttributeError. It now logs a warning and matches nothing.
         """
-        for bad_spec in [
+        bad_specs: list[Any] = [
             {"chapter": 5},
             {"chapter": "fiction"},
             {"chapter": [1, 2]},
             {"chapter": None},
-        ]:
-            # Passing a malformed spec is the point of this test, so the
-            # deliberate type violation is silenced rather than fixed.
-            result = self.engine.apply_filters(
-                self.sample_results,
-                bad_spec,  # ty: ignore[invalid-argument-type]
-            )
+        ]
+        for bad_spec in bad_specs:
+            result = self.engine.apply_filters(self.sample_results, bad_spec)
             assert result == []
 
     def test_empty_results_list(self):
