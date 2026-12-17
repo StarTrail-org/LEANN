@@ -197,3 +197,30 @@ def test_unrelated_list_dispatch(cli, monkeypatch):
     args = cli.create_parser().parse_args(["list", "--max-depth", "2"])
     asyncio.run(cli.run(args))
     list_indexes.assert_called_once_with(2)
+
+
+@pytest.mark.parametrize(
+    "backend_files",
+    [
+        (".index", ".ids.txt"),
+        (".index", ".ids.txt", ".ivf_id_map.json"),
+        (".flashlib.npy", ".flashlib_id_map.json", ".ids.txt"),
+        (".flashlib_ivf.pt", ".flashlib_ivf_id_map.json", ".ids.txt"),
+    ],
+    ids=["hnsw", "ivf", "flashlib", "flashlib-ivf"],
+)
+def test_remove_app_index_deletes_exactly_its_files(cli, backend_files, tmp_path):
+    # The app index docs.leann next to two indexes whose names start with "docs" and a user file.
+    index_dir = tmp_path / "myindex"
+    index_dir.mkdir()
+    suffixes = (".leann.meta.json", ".leann.passages.jsonl", ".leann.passages.idx", *backend_files)
+    for base in ("docs", "docs2", "docs.v2"):
+        for suffix in suffixes:
+            (index_dir / f"{base}{suffix}").write_text("x", encoding="utf-8")
+    (index_dir / "docs.py").write_text("x", encoding="utf-8")
+
+    args = cli.create_parser().parse_args(["remove", "docs", "--force"])
+    asyncio.run(cli.run(args))
+
+    others = {f"{base}{suffix}" for base in ("docs2", "docs.v2") for suffix in suffixes}
+    assert {p.name for p in index_dir.iterdir()} == {*others, "docs.py"}
