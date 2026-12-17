@@ -169,17 +169,15 @@ class TestNovitaChat:
 
     @patch("openai.OpenAI")
     def test_ask_handles_error(self, mock_openai_cls):
-        from leann.chat import NovitaChat
+        from leann.chat import ChatError, NovitaChat
 
         mock_client = MagicMock()
         mock_openai_cls.return_value = mock_client
         mock_client.chat.completions.create.side_effect = Exception("API error")
 
         chat = NovitaChat(api_key="test-key")
-        result = chat.ask("Hello")
-
-        assert "Error" in result
-        assert "Novita" in result
+        with pytest.raises(ChatError, match="Novita"):
+            chat.ask("Hello")
 
 
 class TestGetLLMFactory:

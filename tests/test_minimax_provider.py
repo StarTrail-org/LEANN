@@ -152,17 +152,15 @@ class TestMiniMaxChat:
 
     @patch("openai.OpenAI")
     def test_ask_handles_error(self, mock_openai_cls):
-        from leann.chat import MiniMaxChat
+        from leann.chat import ChatError, MiniMaxChat
 
         mock_client = MagicMock()
         mock_openai_cls.return_value = mock_client
         mock_client.chat.completions.create.side_effect = Exception("API error")
 
         chat = MiniMaxChat(api_key="test-key")
-        result = chat.ask("Hello")
-
-        assert "Error" in result
-        assert "MiniMax" in result
+        with pytest.raises(ChatError, match="MiniMax"):
+            chat.ask("Hello")
 
 
 class TestGetLLMFactory:
