@@ -822,7 +822,10 @@ Examples:
             help="LLM provider (default: ollama)",
         )
         ask_parser.add_argument(
-            "--model", type=str, default="qwen3:8b", help="Model name (default: qwen3:8b)"
+            "--model",
+            type=str,
+            default=None,
+            help="Model name (default: qwen3:8b for ollama, provider default otherwise)",
         )
         ask_parser.add_argument(
             "--host",
@@ -908,7 +911,10 @@ Examples:
             help="LLM provider (default: ollama)",
         )
         react_parser.add_argument(
-            "--model", type=str, default="qwen3:8b", help="Model name (default: qwen3:8b)"
+            "--model",
+            type=str,
+            default=None,
+            help="Model name (default: qwen3:8b for ollama, provider default otherwise)",
         )
         react_parser.add_argument(
             "--host",
@@ -3739,10 +3745,14 @@ Examples:
             )
             return
 
-        print(f"Starting chat with index '{index_name}'...")
-        print(f"Using {args.model} ({args.llm})")
+        llm_config: dict[str, Any] = {"type": args.llm}
+        if args.model is not None:
+            llm_config["model"] = args.model
+        elif args.llm == "ollama":
+            llm_config["model"] = "qwen3:8b"
 
-        llm_config = {"type": args.llm, "model": args.model}
+        print(f"Starting chat with index '{index_name}'...")
+        print(f"Using {llm_config.get('model') or 'default'} ({args.llm})")
         if args.llm == "ollama":
             llm_config["host"] = resolve_ollama_host(args.host)
         elif args.llm == "openai":
@@ -3777,8 +3787,6 @@ Examples:
                 llm_config["api_key"] = resolved_api_key
         elif args.llm in {"atlascloud", "atlas-cloud", "atlas"}:
             llm_config["type"] = "atlascloud"
-            if args.model == "qwen3:8b":
-                llm_config["model"] = "deepseek-ai/deepseek-v4-pro"
             llm_config["base_url"] = resolve_atlascloud_base_url(args.api_base)
             resolved_api_key = resolve_atlascloud_api_key(args.api_key)
             if resolved_api_key:
@@ -4039,10 +4047,14 @@ Examples:
                     index_path = str(meta_file.parent / f"{file_base}.leann")
                 print(f"Found {len(all_matches)} indexes named '{index_name}', using first match")
 
-        print(f"🤖 Starting ReAct agent with index '{index_name}'...")
-        print(f"Using {args.model} ({args.llm})")
+        llm_config: dict[str, Any] = {"type": args.llm}
+        if args.model is not None:
+            llm_config["model"] = args.model
+        elif args.llm == "ollama":
+            llm_config["model"] = "qwen3:8b"
 
-        llm_config = {"type": args.llm, "model": args.model}
+        print(f"🤖 Starting ReAct agent with index '{index_name}'...")
+        print(f"Using {llm_config.get('model') or 'default'} ({args.llm})")
         if args.llm == "ollama":
             llm_config["host"] = resolve_ollama_host(args.host)
         elif args.llm == "openai":
@@ -4076,8 +4088,6 @@ Examples:
                 llm_config["api_key"] = resolved_api_key
         elif args.llm in {"atlascloud", "atlas-cloud", "atlas"}:
             llm_config["type"] = "atlascloud"
-            if args.model == "qwen3:8b":
-                llm_config["model"] = "deepseek-ai/deepseek-v4-pro"
             llm_config["base_url"] = resolve_atlascloud_base_url(args.api_base)
             resolved_api_key = resolve_atlascloud_api_key(args.api_key)
             if resolved_api_key:
