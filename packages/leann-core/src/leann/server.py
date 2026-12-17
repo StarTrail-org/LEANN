@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -125,6 +126,10 @@ def create_app():
         version="0.1.0",
     )
 
+    # Searches run one at a time: each one may start or attach to the embedding
+    # server on the same port, which is not safe to do from several threads at once.
+    search_lock = threading.Lock()
+
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
@@ -137,26 +142,30 @@ def create_app():
         return _list_current_project_indexes()
 
     @app.post("/indexes/{index_name}/search", response_model=list[SearchResultModel])
-    async def search_index(index_name: str, body: SearchRequest):
+    def search_index(index_name: str, body: SearchRequest):
         """
         Run semantic search against an existing LEANN index.
+
+        A plain ``def`` on purpose: loading the index and searching block, so FastAPI
+        must run this in its thread pool to keep the event loop free for other requests.
         """
         try:
             index_path = _resolve_index_path(index_name)
         except FileNotFoundError as e:
             raise HTTPException(status_code=404, detail=str(e))
 
-        searcher = LeannSearcher(index_path=index_path)
-        results = searcher.search(
-            query=body.query,
-            top_k=body.top_k,
-            complexity=body.complexity,
-            beam_width=body.beam_width,
-            prune_ratio=body.prune_ratio,
-            recompute_embeddings=body.recompute_embeddings,
-            pruning_strategy=body.pruning_strategy,  # type: ignore[arg-type]
-            use_grep=body.use_grep,
-        )
+        with search_lock:
+            searcher = LeannSearcher(index_path=index_path)
+            results = searcher.search(
+                query=body.query,
+                top_k=body.top_k,
+                complexity=body.complexity,
+                beam_width=body.beam_width,
+                prune_ratio=body.prune_ratio,
+                recompute_embeddings=body.recompute_embeddings,
+                pruning_strategy=body.pruning_strategy,  # type: ignore[arg-type]
+                use_grep=body.use_grep,
+            )
 
         # Normalize into JSON-serializable structures
         return [
