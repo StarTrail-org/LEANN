@@ -982,5 +982,5 @@ def test_remove_deletes_what_updates_leave_beside_an_app_index(tmp_path, embedde
     assert _side_file(index).exists()
 
     assert LeannCLI()._delete_index_directory(tmp_path, "docs", is_app=True, app_file_base="docs")
-    # docs.index and docs.ids.txt are named by the stem; #525 adds them to the files removed.
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["docs.ids.txt", "docs.index", "notes.txt"]
+    # docs.index and docs.ids.txt are named by the stem; #525 removes them too.
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["notes.txt"]
