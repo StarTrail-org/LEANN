@@ -185,7 +185,8 @@ def stage_graph(
     try:
         HNSWBuilder(**build_kwargs).build(vectors, ids, str(staging_dir / path.name))
         for name in (f"{path.stem}.index", f"{path.stem}.ids.txt"):
-            with open(staging_dir / name, "rb") as f:
+            # Opened for writing: on Windows os.fsync needs a handle with write access.
+            with open(staging_dir / name, "r+b") as f:
                 os.fsync(f.fileno())
     except BaseException:
         shutil.rmtree(staging_dir, ignore_errors=True)
