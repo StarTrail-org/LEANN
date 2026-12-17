@@ -60,3 +60,20 @@ def test_think_is_not_sent_to_models_without_thinking(model):
 
 def test_think_is_not_sent_without_a_budget():
     assert "think" not in _sent_payload("gpt-oss:20b")
+
+
+def test_chat_request_has_a_timeout():
+    # requests waits forever by default, so a stalled server would hang `leann ask`.
+    from leann.chat import OllamaChat
+
+    with (
+        patch("requests.get"),
+        patch("leann.chat.validate_model_and_suggest", return_value=None),
+        patch("requests.post") as mock_post,
+    ):
+        mock_post.return_value.text = json.dumps({"response": "ok", "done": True})
+        llm = OllamaChat(model="llama3:8b", host="http://ollama.invalid")
+        llm.ask("hi")
+        assert mock_post.call_args.kwargs["timeout"] is not None
+        llm.ask("hi", timeout=5)
+        assert mock_post.call_args.kwargs["timeout"] == 5
