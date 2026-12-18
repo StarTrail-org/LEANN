@@ -120,14 +120,6 @@ class MetadataFilterEngine:
             logger.debug(f"Field '{field_name}' not found in result or metadata")
             return False
 
-        # A per-field spec must be an operator dict, e.g. {"<=": 5}. Anything
-        # else (a bare value such as {"chapter": 5} from --metadata-filters)
-        # has no .items() and used to crash the search with AttributeError.
-        # Treat it as "does not match", like an unknown operator below.
-        if not isinstance(filter_spec, dict):
-            logger.warning(f"Invalid filter spec for field '{field_name}': {filter_spec!r}")
-            return False
-
         # Evaluate each operator in the filter spec
         for operator, expected_value in filter_spec.items():
             if operator not in self.operators:
@@ -222,6 +214,47 @@ class MetadataFilterEngine:
         return not bool(field_value)
 
     # Helper methods
+    def _numeric_compare(self, field_value: Any, expected_value: Any, compare_func) -> bool:
+        """
+        Helper for numeric comparisons with type coercion.
+
+        Args:
+            field_value: Value from metadata
+            expected_value: Value to compare against
+            compare_func: Comparison function to apply
+
+        Returns:
+            Result of comparison
+        """
+        try:
+            # Try to convert both values to numbers for comparison
+            if isinstance(field_value, str) and isinstance(expected_value, str):
+                # Numeric metadata can also be stored as strings. Keep lexical
+                # ordering for dates and other strings that are not numbers.
+                try:
+                    field_decimal = Decimal(field_value)
+                    expected_decimal = Decimal(expected_value)
+                    if field_decimal.is_finite() and expected_decimal.is_finite():
+                        return compare_func(field_decimal, expected_decimal)
+                except InvalidOperation:
+                    pass
+                return compare_func(field_value, expected_value)
+
+            # Numeric comparison - attempt to convert to float
+            field_num = (
+                float(field_value) if not isinstance(field_value, (int, float)) else field_value
+            )
+            expected_num = (
+                float(expected_value)
+                if not isinstance(expected_value, (int, float))
+                else expected_value
+            )
+
+            return compare_func(field_num, expected_num)
+        except (ValueError, TypeError):
+            # Fall back to string comparison if numeric conversion fails
+            return compare_func(str(field_value), str(expected_value))
+
     def _values_equal(self, field_value: Any, expected_value: Any) -> bool:
         """
         Equality consistent with the ordering operators.
@@ -294,46 +327,3 @@ class MetadataFilterEngine:
             except InvalidOperation:
                 return None
         return None
-
-    def _numeric_compare(self, field_value: Any, expected_value: Any, compare_func) -> bool:
-        """
-        Helper for numeric comparisons with type coercion.
-
-        Args:
-            field_value: Value from metadata
-            expected_value: Value to compare against
-            compare_func: Comparison function to apply
-
-        Returns:
-            Result of comparison
-        """
-        try:
-            both_strings = isinstance(field_value, str) and isinstance(expected_value, str)
-            mixed_integer = (isinstance(field_value, str) and isinstance(expected_value, int)) or (
-                isinstance(field_value, int) and isinstance(expected_value, str)
-            )
-            if both_strings or mixed_integer:
-                try:
-                    field_decimal = Decimal(field_value)
-                    expected_decimal = Decimal(expected_value)
-                    if field_decimal.is_finite() and expected_decimal.is_finite():
-                        return compare_func(field_decimal, expected_decimal)
-                except InvalidOperation:
-                    pass
-                if both_strings:
-                    return compare_func(field_value, expected_value)
-
-            # Numeric comparison - attempt to convert to float
-            field_num = (
-                float(field_value) if not isinstance(field_value, (int, float)) else field_value
-            )
-            expected_num = (
-                float(expected_value)
-                if not isinstance(expected_value, (int, float))
-                else expected_value
-            )
-
-            return compare_func(field_num, expected_num)
-        except (ValueError, TypeError):
-            # Fall back to string comparison if numeric conversion fails
-            return compare_func(str(field_value), str(expected_value))
