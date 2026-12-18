@@ -146,6 +146,31 @@ def test_server_restarts_when_metadata_changes(tmp_path, embedding_manager):
     assert updated_signature != initial_signature
 
 
+def test_server_restarts_when_an_hnsw_update_writes_its_side_state(tmp_path, embedding_manager):
+    """The HNSW embedding server reads the side state when it starts (removed passages'
+    vectors), so a server started before an update must not be reused after it."""
+    hnsw_backend = pytest.importorskip("leann_backend_hnsw.hnsw_backend")
+    manager, start_calls = embedding_manager
+
+    meta_path = tmp_path / "docs.leann.meta.json"
+    (tmp_path / "docs.leann.passages.jsonl").write_text("first\n", encoding="utf-8")
+    (tmp_path / "docs.leann.passages.idx").write_bytes(b"index")
+    _write_meta(meta_path, "docs.leann.passages.jsonl", "docs.leann.passages.idx", total=1)
+
+    def start():
+        ok, _ = manager.start_server(
+            port=6000, model_name="test-model", passages_file=str(meta_path), use_daemon=False
+        )
+        assert ok
+
+    start()
+    hnsw_backend.side_state_path(tmp_path / "docs.leann").write_bytes(b"side state")
+    start()
+    assert len(start_calls) == 2
+    start()
+    assert len(start_calls) == 2
+
+
 def test_list_daemons_ignores_stale_records(tmp_path, monkeypatch):
     registry_dir = tmp_path / "servers"
     registry_dir.mkdir()

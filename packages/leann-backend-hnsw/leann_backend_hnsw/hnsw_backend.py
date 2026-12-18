@@ -1,12 +1,15 @@
+import hashlib
+import io
 import logging
 import os
 import platform
 import shutil
 import time
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Callable, Literal, NamedTuple, Optional
 
 import numpy as np
+from leann.index_offsets import replace_file
 from leann.interface import (
     LeannBackendBuilderInterface,
     LeannBackendFactoryInterface,
@@ -34,6 +37,182 @@ def normalize_l2(data: np.ndarray) -> np.ndarray:
     norms = np.linalg.norm(data, axis=1, keepdims=True)
     norms[norms == 0] = 1  # Avoid division by zero
     return data / norms
+
+
+class SideState(NamedTuple):
+    """The changes that ``LeannBuilder.update_index()`` keeps beside an HNSW graph until a rebuild.
+
+    A removed passage keeps its graph label, so searches still route through it, and the vector
+    that label stood for, so the routing needs no passage text; searches never return it. An
+    added passage is not inserted into the graph: searches score it exactly. Vectors are stored
+    as the graph indexes them (L2-normalized for cosine).
+    """
+
+    dead_labels: np.ndarray  # int64, sorted
+    dead_vectors: np.ndarray  # float32, one row per dead label
+    buffer_ids: np.ndarray  # str, passage IDs
+    buffer_vectors: np.ndarray  # float32, one row per buffered passage
+
+
+def side_state_path(index_path: str | Path) -> Path:
+    """The file that holds the index's side state, ``<name>.leann.side.npz``."""
+    path = Path(index_path)
+    return path.with_name(f"{path.name}.side.npz")
+
+
+def staged_side_state_path(index_path: str | Path) -> Path:
+    """An update's new side state, until the metadata that records it replaces the old."""
+    path = side_state_path(index_path)
+    return path.with_name(f"{path.name}.new")
+
+
+def rebuild_marker_path(index_path: str | Path) -> Path:
+    """Exists while an update replaces files that must change together, and after a crash."""
+    path = Path(index_path)
+    return path.with_name(f"{path.name}.rebuilding")
+
+
+def _cli_rebuild_command(index_path: str | Path) -> Optional[str]:
+    """The command that rebuilds an index that `leann build` made (in .leann/indexes/<name>/)
+    from its folders with its stored build options, or None for an index built in Python."""
+    path = Path(index_path)
+    if path.name == "documents.leann" and path.parent.parent.name == "indexes":
+        return f"`leann rebuild {path.parent.name} --force`"
+    return None
+
+
+def unfinished_update_message(index_path: str | Path) -> str:
+    """Why an index with the marker cannot be opened, and the command that finishes it."""
+    path = Path(index_path)
+    command = _cli_rebuild_command(path)
+    if command:
+        remedy = f"{command}, which rebuilds it from its folders with its stored build options"
+    else:
+        remedy = (
+            f"LeannBuilder.update_index({str(path)!r}) with nothing to add, which rebuilds the "
+            "graph from the passage store, or by building the index again"
+        )
+    return (
+        f"An update of {path} stopped while it replaced files that change together (the graph, "
+        f"or the passage store), so the index cannot be opened until that update is finished. "
+        f"Finish it with {remedy}."
+    )
+
+
+def _empty_side_state(dim: int) -> SideState:
+    no_vectors = np.zeros((0, dim), dtype=np.float32)
+    return SideState(np.zeros(0, dtype=np.int64), no_vectors, np.zeros(0, dtype=str), no_vectors)
+
+
+def load_side_state(
+    index_path: str | Path, dim: int, record: Optional[dict], ntotal: Optional[int] = None
+) -> SideState:
+    """Read the side state that the metadata's ``record`` describes (``side_state`` in the
+    metadata; None when the graph has none), refusing a side file that does not match it.
+
+    The record is the update's commit: the side file it names is the committed one, or the
+    staged one when an update stopped between writing the metadata and renaming the file.
+    """
+    path = side_state_path(index_path)
+    command = _cli_rebuild_command(index_path)
+    remedy = (
+        f"Rebuild the index with {command}."
+        if command
+        else "Build the index again (LeannBuilder.build_index)."
+    )
+    if record is None:
+        if path.exists():
+            raise RuntimeError(
+                f"{path} holds updates that {index_path}'s metadata does not record; it "
+                f"belongs to another graph, or another version of LEANN replaced the metadata. "
+                f"{remedy}"
+            )
+        return _empty_side_state(dim)
+    for candidate in (path, staged_side_state_path(index_path)):
+        if candidate.exists():
+            data = candidate.read_bytes()
+            if hashlib.sha256(data).hexdigest() == record.get("sha256"):
+                break
+    else:
+        problem = "does not match" if path.exists() else "is missing"
+        raise RuntimeError(
+            f"{path}, the updates beside {index_path}'s graph that its metadata records, "
+            f"{problem}. {remedy}"
+        )
+    with np.load(io.BytesIO(data), allow_pickle=False) as arrays:
+        state = SideState(*(arrays[name] for name in SideState._fields))
+    if ntotal is not None and state.dead_labels.size and state.dead_labels[-1] >= ntotal:
+        raise RuntimeError(f"{path} names graph labels that {index_path}'s graph does not have.")
+    if ntotal is not None and ntotal != record.get("graph_labels"):
+        raise RuntimeError(
+            f"{path} was written for a graph of {record.get('graph_labels')} labels, and "
+            f"{index_path}'s graph has {ntotal}; another version of LEANN changed the graph. "
+            f"{remedy}"
+        )
+    return state
+
+
+def stage_side_state(index_path: str | Path, state: SideState, graph_labels: int) -> dict:
+    """Write an update's side state beside the committed one and return the record for the
+    metadata. Until the metadata holds that record, readers keep reading the old state."""
+    buffer = io.BytesIO()
+    np.savez(buffer, **state._asdict())
+    data = buffer.getvalue()
+    replace_file(staged_side_state_path(index_path), data)
+    return {
+        "dead": int(state.dead_labels.size),
+        "buffered": int(state.buffer_ids.size),
+        "graph_labels": int(graph_labels),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
+def publish_side_state(index_path: str | Path) -> None:
+    """After the metadata recording it is written, give the staged side state its name."""
+    staged = staged_side_state_path(index_path)
+    if staged.exists():
+        os.replace(staged, side_state_path(index_path))
+
+
+def stage_graph(
+    index_path: str | Path, vectors: np.ndarray, ids: list[str], **build_kwargs
+) -> Path:
+    """Build a graph and label map for ``ids`` in a directory beside the index."""
+    path = Path(index_path)
+    staging_dir = path.with_name(f"{path.name}.rebuild")
+    if staging_dir.exists():  # left by an update that stopped
+        shutil.rmtree(staging_dir)
+    try:
+        HNSWBuilder(**build_kwargs).build(vectors, ids, str(staging_dir / path.name))
+        for name in (f"{path.stem}.index", f"{path.stem}.ids.txt"):
+            # Opened for writing: on Windows os.fsync needs a handle with write access.
+            with open(staging_dir / name, "r+b") as f:
+                os.fsync(f.fileno())
+    except BaseException:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        raise
+    return staging_dir
+
+
+def swap_in_graph(
+    index_path: str | Path, staging_dir: Path, write_meta: Callable[[], None]
+) -> None:
+    """Replace the index's graph and label map with staged ones, drop its side state, and
+    write the metadata (``write_meta``) that records none.
+
+    Readers refuse the index while the marker exists, so a crash in between leaves an index
+    that the next ``update_index()`` rebuilds from its passages.
+    """
+    path = Path(index_path)
+    marker = rebuild_marker_path(path)
+    marker.touch()
+    for name in (f"{path.stem}.index", f"{path.stem}.ids.txt"):
+        os.replace(staging_dir / name, path.with_name(name))
+    side_state_path(path).unlink(missing_ok=True)
+    staged_side_state_path(path).unlink(missing_ok=True)
+    write_meta()
+    marker.unlink()
+    shutil.rmtree(staging_dir)
 
 
 @register_backend("hnsw")
@@ -81,6 +260,10 @@ class HNSWBuilder(LeannBackendBuilderInterface):
         index_dir = path.parent
         index_prefix = path.stem
         index_dir.mkdir(parents=True, exist_ok=True)
+        # Side state left by updates describes the graph this build replaces.
+        side_state_path(path).unlink(missing_ok=True)
+        staged_side_state_path(path).unlink(missing_ok=True)
+        rebuild_marker_path(path).unlink(missing_ok=True)
 
         if data.dtype != np.float32:
             logger.warning(f"Converting data to float32, shape: {data.shape}")
@@ -169,6 +352,8 @@ class HNSWSearcher(BaseSearcher):
         index_file = self.index_dir / f"{self.index_path.stem}.index"
         if not index_file.exists():
             raise FileNotFoundError(f"HNSW index file not found at {index_file}")
+        if rebuild_marker_path(self.index_path).exists():
+            raise RuntimeError(unfinished_update_message(self.index_path))
 
         hnsw_config = faiss.HNSWIndexConfig()
         hnsw_config.is_compact = self.is_compact
@@ -177,6 +362,15 @@ class HNSWSearcher(BaseSearcher):
         )  # In C++ code, it's called is_recompute, but it's only for loading IIUC.
 
         self._index = faiss.read_index(str(index_file), faiss.IO_FLAG_MMAP, hnsw_config)
+
+        self._side = load_side_state(
+            self.index_path, self._index.d, self.meta.get("side_state"), self._index.ntotal
+        )
+        self._live_bits: Optional[np.ndarray] = None
+        if self._side.dead_labels.size:
+            live = np.ones(self._index.ntotal, dtype=bool)
+            live[self._side.dead_labels] = False
+            self._live_bits = np.packbits(live, bitorder="little")
 
         # Load ID map if available
         self._id_map: list[str] = []
@@ -273,6 +467,13 @@ class HNSWSearcher(BaseSearcher):
         # HNSW-specific batch processing parameter
         params.batch_size = batch_size
 
+        if self._live_bits is not None:
+            # Removed passages still route the search but never enter its results.
+            live_selector = faiss.IDSelectorBitmap(
+                self._live_bits.size, faiss.swig_ptr(self._live_bits)
+            )
+            params.sel = live_selector
+
         batch_size_query = query.shape[0]
         distances = np.empty((batch_size_query, top_k), dtype=np.float32)
         labels = np.empty((batch_size_query, top_k), dtype=np.int64)
@@ -303,4 +504,42 @@ class HNSWSearcher(BaseSearcher):
                 [str(int_label) for int_label in batch_labels] for batch_labels in labels
             ]
 
+        if self._side.buffer_ids.size:
+            string_labels, distances = self._merge_buffer(
+                query, labels, string_labels, distances, top_k
+            )
+
         return {"labels": string_labels, "distances": distances}
+
+    def _merge_buffer(
+        self,
+        query: np.ndarray,
+        labels: np.ndarray,
+        string_labels: list[list[str]],
+        distances: np.ndarray,
+        top_k: int,
+    ) -> tuple[list[list[str]], np.ndarray]:
+        """Merge the passages added since the graph was built into the graph's results.
+
+        They are scored exactly, with the score the graph search returns: the inner product for
+        mips and cosine (both sides normalized for cosine), the squared distance for l2.
+        """
+        vectors = self._side.buffer_vectors
+        if self.distance_metric == "l2":
+            scores = (
+                np.square(query).sum(axis=1, keepdims=True)
+                - 2 * query @ vectors.T
+                + np.square(vectors).sum(axis=1)
+            )
+            keys = np.concatenate([np.where(labels < 0, np.inf, distances), scores], axis=1)
+        else:
+            scores = query @ vectors.T
+            keys = -np.concatenate([np.where(labels < 0, -np.inf, distances), scores], axis=1)
+        order = np.argsort(keys, axis=1, kind="stable")[:, :top_k]
+        merged = np.take_along_axis(np.concatenate([distances, scores], axis=1), order, axis=1)
+        buffer_ids = self._side.buffer_ids.tolist()
+        merged_labels = []
+        for row, picks in zip(string_labels, order.tolist()):
+            candidates = row + buffer_ids
+            merged_labels.append([candidates[j] for j in picks])
+        return merged_labels, merged.astype(np.float32)
