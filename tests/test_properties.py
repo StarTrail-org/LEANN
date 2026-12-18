@@ -405,6 +405,7 @@ def _incremental_args(index_name: str, backend_name: str) -> SimpleNamespace:
         graph_degree=None,
         complexity=None,
         num_threads=None,
+        pq_bytes=None,
         compact=False,
         recompute=True,
     )

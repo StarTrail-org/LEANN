@@ -437,6 +437,31 @@ python apps/document_rag.py --query "What are the main techniques LEANN explores
 - HNSW: 16-32 (default: 32)
 - DiskANN: 32-128 (default: 64)
 
+### Two-level Search (HNSW)
+
+A recompute search spends almost all of its time recomputing the embeddings of the graph
+neighbors it visits. Two-level search (section 4.1 of the paper) ranks each step's neighbors by
+an approximate distance from PQ (product quantization) codes and recomputes only the most
+promising ones.
+
+**`--pq-bytes`** (index building; HNSW recompute indexes with the `mips` or `cosine` metric)
+- Stores a PQ code of this many bytes per passage next to the index; without it the index and
+  every search stay as they were
+- 32 bytes is 1% of a 768-dimensional float32 embedding
+- Passages added by LEANN 0.3.9 or earlier get no codes; `--prune-ratio` then needs a rebuild
+
+**`--prune-ratio`** (query time; needs an index built with `--pq-bytes`)
+- Skips recomputing about this share of candidate neighbors, the ones with the worst PQ
+  distances; raise `--complexity` with it
+- `--pruning-strategy` (`global`, `local` or `proportional`) applies only when `--prune-ratio` is
+  above 0
+
+**Example**:
+```bash
+leann build my-docs --docs ./documents --pq-bytes 32
+leann search my-docs "your query" --complexity 128 --pruning-strategy local --prune-ratio 0.8
+```
+
 
 ## Performance Optimization Checklist
 

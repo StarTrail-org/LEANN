@@ -153,6 +153,7 @@ def test_incremental_builder_uses_existing_index_backend(tmp_path):
         graph_degree=None,
         complexity=None,
         num_threads=None,
+        pq_bytes=None,
         compact=False,
         recompute=True,
     )
