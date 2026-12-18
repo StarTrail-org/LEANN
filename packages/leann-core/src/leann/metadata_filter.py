@@ -7,6 +7,7 @@ operators for different data types including numbers, strings, booleans, and lis
 """
 
 import logging
+import math
 from decimal import Decimal, InvalidOperation
 from typing import Any, Optional, Union
 
@@ -143,11 +144,11 @@ class MetadataFilterEngine:
     # Comparison operators
     def _equals(self, field_value: Any, expected_value: Any) -> bool:
         """Check if field value equals expected value."""
-        return field_value == expected_value
+        return self._values_equal(field_value, expected_value)
 
     def _not_equals(self, field_value: Any, expected_value: Any) -> bool:
         """Check if field value does not equal expected value."""
-        return field_value != expected_value
+        return not self._values_equal(field_value, expected_value)
 
     def _less_than(self, field_value: Any, expected_value: Any) -> bool:
         """Check if field value is less than expected value."""
@@ -171,8 +172,12 @@ class MetadataFilterEngine:
         if not isinstance(expected_value, (list, tuple, set)):
             raise ValueError("'in' operator requires a list, tuple, or set")
         if isinstance(field_value, (list, tuple, set)):
-            return any(item in expected_value for item in field_value)
-        return field_value in expected_value
+            return any(
+                self._values_equal(item, candidate)
+                for item in field_value
+                for candidate in expected_value
+            )
+        return any(self._values_equal(field_value, candidate) for candidate in expected_value)
 
     def _not_in(self, field_value: Any, expected_value: Any) -> bool:
         """Check if field value is not in the expected list/collection."""
@@ -209,6 +214,79 @@ class MetadataFilterEngine:
         return not bool(field_value)
 
     # Helper methods
+    def _values_equal(self, field_value: Any, expected_value: Any) -> bool:
+        """
+        Equality consistent with the ordering operators.
+
+        Metadata values often arrive as strings (JSONL/frontmatter) while
+        filters arrive as JSON numbers, and the ordering operators already
+        compare such values numerically (see _numeric_compare). Plain
+        Python equality would call "10" >= 10 and "10" <= 10 true while
+        "10" == 10 is false, so equality and membership apply the same
+        numeric reading: values that are numerically equal as Decimals
+        count as equal. Exact Python equality still wins first, booleans
+        are never read as numeric strings, and non-numeric strings keep
+        exact comparison ("2024-01-01" != "2024-1-1").
+        """
+        try:
+            if bool(field_value == expected_value):
+                return True
+        except (TypeError, ValueError):
+            pass
+
+        if isinstance(field_value, bool) or isinstance(expected_value, bool):
+            return False
+
+        if isinstance(field_value, (list, tuple)) and isinstance(expected_value, (list, tuple)):
+            return len(field_value) == len(expected_value) and all(
+                self._values_equal(item, candidate)
+                for item, candidate in zip(field_value, expected_value, strict=True)
+            )
+
+        field_decimal = self._as_decimal(field_value)
+        expected_decimal = self._as_decimal(expected_value)
+        if field_decimal is None or expected_decimal is None:
+            return False
+        if field_decimal == expected_decimal:
+            return True
+
+        # A float filter against a numeric string: also accept exact binary
+        # float equality (e.g. the decimal expansion of 0.1), which the
+        # Decimal(str(float)) reading above would miss. Finite values only,
+        # so "1e999" does not collapse into infinity.
+        if (isinstance(field_value, float) and isinstance(expected_value, str)) or (
+            isinstance(field_value, str) and isinstance(expected_value, float)
+        ):
+            try:
+                field_float = float(field_value)
+                expected_float = float(expected_value)
+            except (OverflowError, ValueError):
+                return False
+            return (
+                math.isfinite(field_float)
+                and math.isfinite(expected_float)
+                and field_float == expected_float
+            )
+        return False
+
+    @staticmethod
+    def _as_decimal(value: Any) -> Optional[Decimal]:
+        """Return the Decimal reading of a numeric value, or None if not numeric."""
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, Decimal):
+            return value
+        if isinstance(value, int):
+            return Decimal(value)
+        if isinstance(value, float):
+            return Decimal(str(value))
+        if isinstance(value, str):
+            try:
+                return Decimal(value)
+            except InvalidOperation:
+                return None
+        return None
+
     def _numeric_compare(self, field_value: Any, expected_value: Any, compare_func) -> bool:
         """
         Helper for numeric comparisons with type coercion.
