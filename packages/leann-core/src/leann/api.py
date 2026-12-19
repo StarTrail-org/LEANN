@@ -1911,18 +1911,24 @@ class LeannSearcher:
         return matches[:top_k]
 
     def cleanup(self):
-        """Explicitly cleanup embedding server and backend index resources.
+        """Release the embedding server, backend index and BM25 resources.
         This method should be called after you're done using the searcher,
         especially in test environments or batch processing scenarios.
         On Windows, this releases file handles held by native backends
         (e.g., DiskANN memory-mapped index files).
         """
-        backend = getattr(self.backend_impl, "embedding_server_manager", None)
-        if backend is not None:
-            backend.stop_server()
-        close_fn = getattr(self.backend_impl, "close", None)
-        if close_fn is not None:
-            close_fn()
+        try:
+            backend = getattr(self.backend_impl, "embedding_server_manager", None)
+            if backend is not None:
+                backend.stop_server()
+            close_fn = getattr(self.backend_impl, "close", None)
+            if close_fn is not None:
+                close_fn()
+        finally:
+            close_bm25 = getattr(self.bm25_scorer, "close", None)
+            if close_bm25 is not None:
+                close_bm25()
+                self.bm25_scorer = None
 
     # Enable automatic cleanup patterns
     def __enter__(self):
