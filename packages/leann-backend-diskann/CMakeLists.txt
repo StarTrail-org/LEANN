@@ -6,4 +6,17 @@ project(leann_backend_diskann_wrapper NONE)
 
 set(USE_TCMALLOC OFF CACHE BOOL "Use tcmalloc from gperftools" FORCE)
 
+# DiskANN links oneMKL on Linux as `mkl_rt`, which dlopen()s its core, threading layer and CPU
+# kernels at run time. auditwheel cannot see those, so the wheel shipped libmkl_rt alone (#448).
+# A target named mkl_rt takes precedence over the library name, so DiskANN's targets link the
+# static archives instead, with the Intel threading layer on DiskANN's existing iomp5 runtime.
+set(_MKL_LIB_DIR "/opt/intel/oneapi/mkl/latest/lib/intel64")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${_MKL_LIB_DIR}/libmkl_core.a"
+   AND EXISTS "${_MKL_LIB_DIR}/libmkl_intel_ilp64.a" AND EXISTS "${_MKL_LIB_DIR}/libmkl_intel_thread.a")
+  message(STATUS "Linking static oneMKL from ${_MKL_LIB_DIR} in place of mkl_rt")
+  add_library(mkl_rt INTERFACE)
+  target_link_libraries(mkl_rt INTERFACE
+    "-Wl,--start-group,${_MKL_LIB_DIR}/libmkl_intel_ilp64.a,${_MKL_LIB_DIR}/libmkl_intel_thread.a,${_MKL_LIB_DIR}/libmkl_core.a,--end-group")
+endif()
+
 add_subdirectory(third_party/DiskANN)
