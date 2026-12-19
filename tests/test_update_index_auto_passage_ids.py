@@ -126,16 +126,33 @@ def test_append_after_a_removal_reuses_the_freed_id_but_skips_ids_still_there(
     assert _text_of(index, "3") == "e"
 
 
-def test_a_caller_chosen_duplicate_id_is_still_rejected(tmp_path, monkeypatch):
+@pytest.mark.parametrize("passage_id", ["1", 0])
+def test_a_caller_chosen_duplicate_id_is_still_rejected(tmp_path, monkeypatch, passage_id):
     index = tmp_path / "docs.leann"
     _build(index, "abc")
     _fake_ivf_updates(monkeypatch)
 
     with patch.object(api, "compute_embeddings", side_effect=_embed):
         builder = _builder()
-        builder.add_text("d", metadata={"id": "1"})
+        builder.add_text("d", metadata={"id": passage_id})
         with pytest.raises(ValueError, match="already exists"):
             builder.update_index(str(index))
+
+
+def test_append_reserves_integer_zero_before_assigning_positional_ids(tmp_path, monkeypatch):
+    index = tmp_path / "docs.leann"
+    _build(index, "abc")
+    calls = _fake_ivf_updates(monkeypatch)
+
+    with patch.object(api, "compute_embeddings", side_effect=_embed):
+        builder = _builder()
+        builder.add_text("d")
+        builder.add_text("e", metadata={"id": 0})
+        builder.update_index(str(index), remove_passage_ids=["0"])
+
+    assert calls["add"] == [["3", "0"]]
+    assert _text_of(index, "0") == "e"
+    assert _text_of(index, "3") == "d"
 
 
 def test_a_content_hash_id_is_still_the_id_of_that_content(tmp_path, monkeypatch):
