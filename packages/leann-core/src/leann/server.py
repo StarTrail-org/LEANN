@@ -59,6 +59,23 @@ def _ensure_fastapi():
     return FastAPI, HTTPException, BaseModel
 
 
+def _validate_index_name(index_name: str, indexes_dir: Path) -> None:
+    """Validate that an HTTP index name stays strictly within ``indexes_dir``."""
+    if (
+        not index_name
+        or index_name in {".", ".."}
+        or "/" in index_name
+        or "\\" in index_name
+        or "\x00" in index_name
+    ):
+        raise ValueError(f"Invalid index name: {index_name!r}")
+
+    indexes_root = indexes_dir.resolve()
+    candidate_dir = (indexes_dir / index_name).resolve()
+    if candidate_dir == indexes_root or not candidate_dir.is_relative_to(indexes_root):
+        raise ValueError(f"Invalid index name: {index_name!r}")
+
+
 def _resolve_index_path(index_name: str) -> str:
     """
     Resolve an index path for the HTTP server.
@@ -69,6 +86,7 @@ def _resolve_index_path(index_name: str) -> str:
     This keeps behavior predictable when running `leann serve` from a project root.
     """
     cli = LeannCLI()
+    _validate_index_name(index_name, cli.indexes_dir)
     index_path = cli.get_index_path(index_name)
     if not cli.index_exists(index_name):
         raise FileNotFoundError(
@@ -151,21 +169,28 @@ def create_app():
         """
         try:
             index_path = _resolve_index_path(index_name)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
         except FileNotFoundError as e:
-            raise HTTPException(status_code=404, detail=str(e))
+            raise HTTPException(status_code=404, detail=str(e)) from e
 
         with search_lock:
             searcher = LeannSearcher(index_path=index_path)
-            results = searcher.search(
-                query=body.query,
-                top_k=body.top_k,
-                complexity=body.complexity,
-                beam_width=body.beam_width,
-                prune_ratio=body.prune_ratio,
-                recompute_embeddings=body.recompute_embeddings,
-                pruning_strategy=body.pruning_strategy,  # type: ignore[arg-type]
-                use_grep=body.use_grep,
-            )
+            try:
+                results = searcher.search(
+                    query=body.query,
+                    top_k=body.top_k,
+                    complexity=body.complexity,
+                    beam_width=body.beam_width,
+                    prune_ratio=body.prune_ratio,
+                    recompute_embeddings=body.recompute_embeddings,
+                    pruning_strategy=body.pruning_strategy,  # type: ignore[arg-type]
+                    use_grep=body.use_grep,
+                )
+            finally:
+                cleanup = getattr(searcher, "cleanup", None)
+                if callable(cleanup):
+                    cleanup()
 
         # Normalize into JSON-serializable structures
         return [
