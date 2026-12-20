@@ -67,7 +67,12 @@ def autodiscover_backends():
         metadata = dist.metadata
         if metadata is None:
             continue
-        dist_name = metadata.get("Name") or metadata.get("name")
+        if "Name" in metadata:
+            dist_name = metadata["Name"]
+        elif "name" in metadata:
+            dist_name = metadata["name"]
+        else:
+            continue
         if not isinstance(dist_name, str):
             continue
         normalized_name = re.sub(r"[-_.]+", "-", dist_name).lower()
