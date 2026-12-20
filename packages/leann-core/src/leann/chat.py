@@ -523,6 +523,10 @@ class OllamaChat(LLMInterface):
 
         # Handle thinking budget for reasoning models
         options = kwargs.copy()
+        # Ollama calls the output token limit `num_predict` and ignores `max_tokens`
+        max_tokens = options.pop("max_tokens", None)
+        if max_tokens is not None:
+            options.setdefault("num_predict", max_tokens)
         think = None
         thinking_budget = kwargs.get("thinking_budget")
         if thinking_budget:
