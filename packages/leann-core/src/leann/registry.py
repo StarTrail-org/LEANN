@@ -5,6 +5,7 @@ import importlib.metadata
 import json
 import logging
 import os
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Union
@@ -61,14 +62,18 @@ def register_backend(name: str):
 def autodiscover_backends():
     """Automatically discovers and imports all 'leann-backend-*' packages."""
     # print("INFO: Starting backend auto-discovery...")
-    discovered_backends = []
+    discovered_backends: set[str] = set()
     for dist in importlib.metadata.distributions():
-        dist_name = dist.metadata["name"]
-        if dist_name is None:
+        metadata = dist.metadata
+        if metadata is None:
             continue
-        if dist_name.startswith("leann-backend-"):
-            backend_module_name = dist_name.replace("-", "_")
-            discovered_backends.append(backend_module_name)
+        dist_name = metadata.get("Name") or metadata.get("name")
+        if not isinstance(dist_name, str):
+            continue
+        normalized_name = re.sub(r"[-_.]+", "-", dist_name).lower()
+        if normalized_name.startswith("leann-backend-"):
+            backend_module_name = normalized_name.replace("-", "_")
+            discovered_backends.add(backend_module_name)
 
     for backend_module_name in sorted(discovered_backends):  # sort for deterministic loading
         try:
@@ -107,16 +112,20 @@ def register_project_directory(
         return
 
     global_registry = Path.home() / ".leann" / "projects.json"
-    global_registry.parent.mkdir(exist_ok=True)
+    global_registry.parent.mkdir(parents=True, exist_ok=True)
 
     project_str = str(project_dir.resolve())
 
     # Load existing registry
-    projects = []
+    projects: list[str] = []
     if global_registry.exists():
         try:
             with open(global_registry) as f:
-                projects = json.load(f)
+                loaded = json.load(f)
+            if isinstance(loaded, list):
+                projects = loaded
+            else:
+                logger.debug("Project registry is not a JSON list; resetting")
         except Exception:
             logger.debug("Could not load existing project registry")
             projects = []
