@@ -178,7 +178,7 @@ class TestVectorScoreDirection:
         assert _vector_scores_are_distances("hnsw", "mips") is False
         assert _vector_scores_are_distances("hnsw", "cosine") is False
         assert _vector_scores_are_distances("ivf", "mips") is False
-        assert _vector_scores_are_distances("diskann", "cosine") is False
+        assert _vector_scores_are_distances("diskann", "mips") is False
 
     def test_l2_and_flashlib_are_distances(self):
         from leann.api import _vector_scores_are_distances
@@ -190,7 +190,16 @@ class TestVectorScoreDirection:
         assert _vector_scores_are_distances("flashlib", "mips") is True
         assert _vector_scores_are_distances("flashlib-ivf", "cosine") is True
 
-    def test_missing_metric_defaults_to_mips(self):
+    def test_missing_metric_is_the_backends_default(self):
         from leann.api import _vector_scores_are_distances
 
         assert _vector_scores_are_distances("hnsw", None) is False
+        # IVFSearcher falls back to "l2" when meta.json records no distance_metric.
+        assert _vector_scores_are_distances("ivf", None) is True
+
+    def test_diskann_cosine_returns_l2_distances(self):
+        from leann.api import _vector_scores_are_distances
+
+        # DiskANN searches "cosine" as L2 over normalized vectors and flips the sign only
+        # for "mips".
+        assert _vector_scores_are_distances("diskann", "cosine") is True
