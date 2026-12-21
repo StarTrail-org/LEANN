@@ -68,11 +68,14 @@ def test_ivf_refuses_to_build_from_zero_vectors(tmp_path):
         builder.build_index_from_arrays(str(tmp_path / "empty.leann"), [], np.zeros((0, 2)))
 
 
-@pytest.mark.parametrize("scenario", ["timeout", "dimensions", "missing-vector", "success"])
+@pytest.mark.parametrize(
+    "scenario", ["timeout", "dimensions", "missing-vector", "success", "live-id", "batch-id"]
+)
 def test_ivf_replacement(tmp_path, scenario):
     # Use a fresh interpreter for the native IVF backend, as above.
     script = textwrap.dedent(
         """
+        import json
         import sys
         from pathlib import Path
         from unittest.mock import patch
@@ -91,7 +94,31 @@ def test_ivf_replacement(tmp_path, scenario):
         updater = api.LeannBuilder(backend_name="ivf", dimensions=2, nlist=1)
         updater.add_text("replacement text", metadata={"id": "replace-me"})
         passages = path.parent / (path.name + ".passages.jsonl")
-        if scenario == "success":
+        if scenario in {"live-id", "batch-id"}:
+            # A rejected add still applies the requested removal, but never embeds or inserts a row.
+            duplicate = "keep-me" if scenario == "live-id" else "replace-me"
+            updater.add_text("invalid addition", metadata={"id": duplicate})
+            with patch.object(api, "compute_embeddings", side_effect=AssertionError("unexpected embedding")):
+                try:
+                    updater.update_index(str(path), remove_passage_ids=["replace-me"])
+                except ValueError as exc:
+                    assert ("already exists" if scenario == "live-id" else "multiple new chunks") in str(exc)
+                else:
+                    raise AssertionError("duplicate passage ID accepted")
+
+            assert [json.loads(row)["id"] for row in passages.read_text().splitlines()] == ["keep-me"]
+            assert set(api.load_offset_map(Path(str(path) + ".passages.idx"))) == {"keep-me"}
+            meta = json.loads(Path(str(path) + ".meta.json").read_text())
+            assert meta["total_passages"] == 1
+            bm25 = api.Fts5BM25Index(str(path.parent / meta["bm25_db"]))
+            assert bm25.search("previous") == []
+            assert [row.id for row in bm25.search("other")] == ["keep-me"]
+            bm25.close()
+            from leann_backend_ivf.ivf_backend import IVFSearcher
+            labels = IVFSearcher(str(path)).search(np.array([[0, 1]], dtype=np.float32), top_k=2)["labels"][0]
+            # FAISS pads an unfilled top-k with the -1 sentinel.
+            assert list(labels) == ["keep-me", "-1"]
+        elif scenario == "success":
             with patch.object(api, "compute_embeddings", return_value=np.array([[1, 0]], dtype=np.float32)):
                 updater.update_index(str(path), remove_passage_ids=["replace-me"])
             assert "previous text" not in passages.read_text()

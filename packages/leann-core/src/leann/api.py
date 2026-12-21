@@ -1025,7 +1025,8 @@ class LeannBuilder:
 
     def update_index(self, index_path: str, remove_passage_ids: Optional[list[str]] = None) -> None:
         """Append new passages and vectors to an existing index (HNSW or IVF).
-        For IVF, optional remove_passage_ids removes those ids first (e.g. from file-change API).
+        IVF removes the requested IDs before adding valid replacements, after their
+        embeddings are ready. Rejected duplicate IDs still apply the requested removals.
         """
         if not self.chunks and not remove_passage_ids:
             raise ValueError("No new chunks or passage ids to remove provided for update.")
@@ -1083,12 +1084,15 @@ class LeannBuilder:
                 offset_map.pop(pid, None)
             self._compact_passages(passages_file, offset_file, offset_map)
 
-        if not self.chunks:
+        def finish_removals_only() -> None:
             remove_old_ivf_passages()
             meta["total_passages"] = len(offset_map)
             with open(meta_path, "w", encoding="utf-8") as f:
                 json.dump(meta, f, indent=2)
             self._update_bm25(meta, index_dir, removed_ids, [])
+
+        if not self.chunks:
+            finish_removals_only()
             self.chunks.clear()
             return
 
@@ -1126,6 +1130,8 @@ class LeannBuilder:
                 self.passage_id_scheme == PASSAGE_ID_SCHEME_SEQUENTIAL
             )
             if passage_id and not positional_id and passage_id in existing_ids:
+                if removed_ids:
+                    finish_removals_only()
                 raise ValueError(f"Passage ID '{passage_id}' already exists in the index.")
             if positional_id:
                 chunk["id"] = None
@@ -1133,11 +1139,7 @@ class LeannBuilder:
 
         if not valid_chunks:
             # A file can become empty; remove its old passages even without replacements.
-            remove_old_ivf_passages()
-            meta["total_passages"] = len(offset_map)
-            with open(meta_path, "w", encoding="utf-8") as f:
-                json.dump(meta, f, indent=2)
-            self._update_bm25(meta, index_dir, removed_ids, [])
+            finish_removals_only()
             self.chunks.clear()
             return
 
@@ -1150,6 +1152,8 @@ class LeannBuilder:
             if cid is None:
                 continue
             if cid in claimed_ids:
+                if removed_ids:
+                    finish_removals_only()
                 raise ValueError(f"Passage ID '{cid}' is used by multiple new chunks.")
             claimed_ids.add(cid)
         existing_ids |= claimed_ids
