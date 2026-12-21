@@ -6,8 +6,6 @@ vectors have small integer components, so every distance is exact whatever order
 """
 
 import os
-import shutil
-import sys
 from pathlib import Path
 
 import msgpack
@@ -224,8 +222,7 @@ def _random_texts(n: int, seed: int) -> list[str]:
 
 @pytest.fixture
 def searcher_servers(monkeypatch, vector_text_env):
-    """Searchers and update_index() start the model-free server too."""
-    import leann.api as api
+    """Searchers start the model-free server too."""
     from leann import searcher_base
     from leann.embedding_server_manager import EmbeddingServerManager
 
@@ -233,10 +230,6 @@ def searcher_servers(monkeypatch, vector_text_env):
         return EmbeddingServerManager("vector_text_hnsw_server")
 
     monkeypatch.setattr(searcher_base, "EmbeddingServerManager", manager)
-    monkeypatch.setattr(api, "EmbeddingServerManager", manager)
-    monkeypatch.setattr(
-        api, "compute_embeddings", lambda texts, *a, **k: np.stack([_vector(t) for t in texts])
-    )
     return vector_text_env
 
 
@@ -268,37 +261,3 @@ def test_a_search_session_embeds_fewer_passages_and_finds_the_same_results(
 
     assert cached == uncached
     assert _total_embedded(searcher_servers) < uncached_embedded
-
-
-@pytest.mark.skipif(
-    sys.platform in ("darwin", "win32"),
-    reason="On macOS and Windows runners the native ``index.add()`` call that ``update_index()`` "
-    "makes aborts inside the FAISS bindings, taking the whole pytest session with it.",
-)
-def test_an_update_through_the_cache_builds_the_same_graph_from_fewer_embeddings(
-    tmp_path, searcher_servers, monkeypatch
-):
-    from leann.api import LeannBuilder
-
-    base = tmp_path / "base"
-    base_texts = _random_texts(120, seed=2)
-    _build(base / "docs.leann", base_texts)
-    added = _random_texts(8, seed=3)
-    embedded = {}
-    for name, bound in (("uncached", "0"), ("cached", None)):
-        if bound is None:
-            monkeypatch.delenv("LEANN_HNSW_EMBEDDING_CACHE_MB")
-        else:
-            monkeypatch.setenv("LEANN_HNSW_EMBEDDING_CACHE_MB", bound)
-        shutil.copytree(base, tmp_path / name)
-        updater = LeannBuilder(
-            backend_name="hnsw", embedding_model="vector-text", dimensions=4, is_compact=False
-        )
-        for text in added:
-            updater.add_text(text)
-        updater.update_index(str(tmp_path / name / "docs.leann"))
-        embedded[name] = _total_embedded(searcher_servers)
-
-    graphs = [(tmp_path / name / "docs.index").read_bytes() for name in ("uncached", "cached")]
-    assert graphs[0] == graphs[1]
-    assert embedded["cached"] <= len(base_texts) + len(added) < embedded["uncached"]

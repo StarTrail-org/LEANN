@@ -5,7 +5,9 @@
   index of LEANN's own sources (3,589 chunks, all-MiniLM-L6-v2, CPU) recomputed 82,853 passages and
   took 1,744 s, where building the whole index takes about 66 s. Removals were not applied to HNSW,
   so `leann build` rebuilt the whole index for every modified or removed file, and compact indexes
-  refused updates.
+  refused updates. Updates now ask no embedding server for passages, so the passage cache of
+  2026-12-05 serves searches only; its `update_index()` figures describe the insertion path this
+  change replaces.
 - A removed passage now keeps its graph node, which searches route through but never return (an
   `IDSelectorBitmap` in `SearchParametersHNSW.sel`); the embedding server answers it from the vector
   kept in `<name>.leann.side.npz`. An added passage is kept in the same file and scored exactly at
