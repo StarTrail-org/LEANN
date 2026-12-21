@@ -1920,11 +1920,9 @@ Examples:
                         print(f"Using default reader for {file_path}")
                         try:
                             default_docs = SimpleDirectoryReader(
-                                str(file_path.parent),
-                                exclude_hidden=not include_hidden,
+                                input_files=[str(file_path)],
                                 file_extractor=TEXT_FILE_EXTRACTOR,
                                 filename_as_id=True,
-                                required_exts=[file_path.suffix],
                             ).load_data()
                             documents.extend(default_docs)
                         except Exception as e:
