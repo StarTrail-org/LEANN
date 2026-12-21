@@ -649,17 +649,19 @@ class LeannBuilder:
             return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         return str(len(self.chunks))
 
+    @staticmethod
+    def _explicit_passage_id(metadata: dict[str, Any]) -> Optional[str]:
+        # Integer dataset IDs start at 0. Only a missing, null or empty ID asks
+        # for an automatically assigned one. PassageManager keys offsets by string.
+        value = metadata.get("id")
+        if value is None:
+            return None
+        return str(value) or None
+
     def add_text(self, text: str, metadata: Optional[dict[str, Any]] = None):
         if metadata is None:
             metadata = {}
-        # An explicit ID is honoured even when it is falsy -- integer dataset IDs start
-        # at 0 -- and is stored as a string, because PassageManager keys offsets by the
-        # same string the backend hands back for a label.
-        explicit_id = metadata.get("id")
-        if explicit_id is None or str(explicit_id) == "":
-            passage_id = self._generate_passage_id(text)
-        else:
-            passage_id = str(explicit_id)
+        passage_id = self._explicit_passage_id(metadata) or self._generate_passage_id(text)
         chunk_data = {"id": passage_id, "text": text, "metadata": metadata}
         self.chunks.append(chunk_data)
 
@@ -1102,11 +1104,12 @@ class LeannBuilder:
             if not isinstance(text, str) or not text.strip():
                 continue
             metadata = chunk.setdefault("metadata", {})
-            passage_id = chunk.get("id") or metadata.get("id")
+            explicit_id = self._explicit_passage_id(metadata)
+            passage_id = chunk.get("id") or explicit_id
             # ``add_text()`` also stores a generated ID in ``chunk["id"]``, and under the
             # sequential scheme that ID is this builder's insertion position -- it says
             # nothing about the index being updated, so it must not be treated as taken.
-            positional_id = not metadata.get("id") and (
+            positional_id = explicit_id is None and (
                 self.passage_id_scheme == PASSAGE_ID_SCHEME_SEQUENTIAL
             )
             if passage_id and not positional_id and passage_id in existing_ids:
