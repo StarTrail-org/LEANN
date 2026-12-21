@@ -126,16 +126,33 @@ def test_append_after_a_removal_reuses_the_freed_id_but_skips_ids_still_there(
     assert _text_of(index, "3") == "e"
 
 
-def test_a_caller_chosen_duplicate_id_is_still_rejected(tmp_path, monkeypatch):
+@pytest.mark.parametrize("passage_id", ["1", 0])
+def test_a_caller_chosen_duplicate_id_is_still_rejected(tmp_path, monkeypatch, passage_id):
     index = tmp_path / "docs.leann"
     _build(index, "abc")
     _fake_ivf_updates(monkeypatch)
 
     with patch.object(api, "compute_embeddings", side_effect=_embed):
         builder = _builder()
-        builder.add_text("d", metadata={"id": "1"})
+        builder.add_text("d", metadata={"id": passage_id})
         with pytest.raises(ValueError, match="already exists"):
             builder.update_index(str(index))
+
+
+def test_append_reserves_integer_zero_before_assigning_positional_ids(tmp_path, monkeypatch):
+    index = tmp_path / "docs.leann"
+    _build(index, "abc")
+    calls = _fake_ivf_updates(monkeypatch)
+
+    with patch.object(api, "compute_embeddings", side_effect=_embed):
+        builder = _builder()
+        builder.add_text("d")
+        builder.add_text("e", metadata={"id": 0})
+        builder.update_index(str(index), remove_passage_ids=["0"])
+
+    assert calls["add"] == [["3", "0"]]
+    assert _text_of(index, "0") == "e"
+    assert _text_of(index, "3") == "d"
 
 
 def test_a_content_hash_id_is_still_the_id_of_that_content(tmp_path, monkeypatch):
@@ -153,10 +170,11 @@ def test_a_content_hash_id_is_still_the_id_of_that_content(tmp_path, monkeypatch
 
 
 @pytest.mark.skipif(
-    sys.platform == "darwin",
-    reason="On macOS runners the native ``index.add()`` call that ``update_index()`` makes at "
-    "``api.py:1194`` aborts inside the FAISS bindings, taking the whole pytest session with it; "
-    "the passage-ID decision under test happens before that call.",
+    sys.platform in ("darwin", "win32"),
+    reason="On macOS and Windows runners the native ``index.add()`` call that ``update_index()`` "
+    "makes aborts inside the FAISS bindings, taking the whole pytest session with it; the "
+    "passage-ID decision under test happens before that call. On Windows the abort is "
+    "intermittent, so it failed unrelated pull requests at random while others passed.",
 )
 def test_a_non_compact_hnsw_index_appends_without_ids_too(tmp_path):
     """The rejection happens in ``update_index`` before any backend runs, so HNSW hits it as well."""
@@ -167,3 +185,57 @@ def test_a_non_compact_hnsw_index_appends_without_ids_too(tmp_path):
 
     assert _text_of(index, "3") == "d"
     assert _text_of(index, "4") == "e"
+
+
+def _texts_by_label(index, ntotal: int) -> list[str]:
+    """Resolve each graph label the way HNSWSearcher does: ids.txt, then str(label) past its end."""
+    ids = (index.parent / "docs.ids.txt").read_text(encoding="utf-8").splitlines()
+    return [
+        _text_of(index, ids[label] if label < len(ids) else str(label)) for label in range(ntotal)
+    ]
+
+
+@pytest.mark.skipif(
+    sys.platform in ("darwin", "win32"),
+    reason="On macOS and Windows runners the native ``index.add()`` call that ``update_index()`` "
+    "makes aborts inside the FAISS bindings, taking the whole pytest session with it.",
+)
+def test_hnsw_append_after_a_skipped_empty_chunk_keeps_every_passage(tmp_path):
+    """``build_index()`` numbers chunks before it drops empty ones, so IDs can outrun the graph.
+
+    Here the build keeps "a" as passage 0 and "c" as passage 2 in a two-vector graph. The append
+    used str(index.ntotal), "2", for "d": the offset map then sent passage 2 to "d", "c" could no
+    longer be found, and graph labels 1 and 2 both returned "d".
+    """
+    index = tmp_path / "docs.leann"
+    options = {"backend_name": "hnsw", "is_compact": False, "is_recompute": False}
+    _build(index, ["a", "", "c"], **options)
+
+    _append(index, "d", **options)
+
+    assert _text_of(index, "2") == "c"
+    assert _texts_by_label(index, 3) == ["a", "c", "d"]
+
+
+def test_explicit_and_positional_ids_in_one_batch_cannot_collide(tmp_path, monkeypatch):
+    """Regression: an explicit ID kept by a batch was invisible to the
+    positional fill, so a positional chunk could be stamped with the same ID —
+    two passages sharing one offset-map key and one backend label."""
+    index = tmp_path / "docs.leann"
+    _build(index, "abc")
+    calls = _fake_ivf_updates(monkeypatch)
+
+    # Remove "0" and "2" first, then add: explicit "0" (now free) plus a
+    # positional chunk. Before the fix the positional chunk was also stamped
+    # "0", producing duplicate passage IDs.
+    with patch.object(api, "compute_embeddings", side_effect=_embed):
+        builder = _builder()
+        builder.add_text("d", metadata={"id": "0"})
+        builder.add_text("e")
+        builder.update_index(str(index), remove_passage_ids=["0", "2"])
+
+    assert calls["add"] == [["0", "2"]]
+    assert _offset_ids(index) == ["0", "1", "2"]
+    assert _text_of(index, "0") == "d"
+    assert _text_of(index, "1") == "b"
+    assert _text_of(index, "2") == "e"

@@ -155,17 +155,15 @@ class TestAtlasCloudChat:
 
     @patch("openai.OpenAI")
     def test_ask_handles_error(self, mock_openai_cls):
-        from leann.chat import AtlasCloudChat
+        from leann.chat import AtlasCloudChat, ChatError
 
         mock_client = MagicMock()
         mock_openai_cls.return_value = mock_client
         mock_client.chat.completions.create.side_effect = Exception("API error")
 
         chat = AtlasCloudChat(api_key="test-key")
-        result = chat.ask("Hello")
-
-        assert "Error" in result
-        assert "Atlas Cloud" in result
+        with pytest.raises(ChatError, match="Atlas Cloud"):
+            chat.ask("Hello")
 
 
 class TestGetLLMFactory:

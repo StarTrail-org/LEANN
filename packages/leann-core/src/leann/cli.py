@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import json
+import logging
 import os
 import pickle
 import re
@@ -18,8 +19,11 @@ from llama_index.core.node_parser import SentenceSplitter
 from tqdm import tqdm
 
 from .api import Fts5BM25Index, LeannBuilder, LeannChat, LeannSearcher
+from .chat import ChatError
 from .embedding_server_manager import EmbeddingServerManager
+from .index_offsets import load_offset_map
 from .interactive_utils import create_cli_session
+from .readers import FallbackTextReader
 from .registry import DEFAULT_INDEX_SCAN_DEPTH, iter_index_meta_files, register_project_directory
 from .settings import (
     resolve_anthropic_base_url,
@@ -29,11 +33,79 @@ from .settings import (
     resolve_litellm_base_url,
     resolve_minimax_api_key,
     resolve_minimax_base_url,
+    resolve_novita_api_key,
+    resolve_novita_base_url,
     resolve_ollama_host,
     resolve_openai_api_key,
     resolve_openai_base_url,
 )
 from .sync import DEFAULT_INDEX_EXTENSIONS, FileSynchronizer, parse_include_extensions
+
+
+class MetadataFilterError(ValueError):
+    """A `--metadata-filters` value that cannot be used as given.
+
+    Carries the message shown to the user, without the "Error: " prefix the
+    callers add.
+    """
+
+
+def parse_metadata_filters(raw_filters: Optional[str]) -> Optional[dict[str, dict[str, Any]]]:
+    """Parse and validate the `--metadata-filters` JSON string.
+
+    Returns the parsed filters, or None when nothing was passed. Raises
+    MetadataFilterError when the value is unusable, so `leann search` and
+    `leann ask` reject it identically and fail before doing any real work.
+
+    A per-field value must itself be an operator dict, e.g. {"chapter": {"<=": 5}}.
+    A bare value like {"chapter": 5} used to reach the filter engine and crash the
+    search with AttributeError (#540).
+    """
+    if not raw_filters:
+        return None
+    try:
+        filters = json.loads(raw_filters)
+    except json.JSONDecodeError as e:
+        raise MetadataFilterError(f"--metadata-filters is not valid JSON: {e}") from e
+    if not isinstance(filters, dict) or any(
+        not isinstance(spec, dict) for spec in filters.values()
+    ):
+        raise MetadataFilterError(
+            '--metadata-filters must be a JSON object, e.g. \'{"chapter": {"<=": 5}}\''
+        )
+    return filters
+
+
+def _build_text_file_extractor(
+    extensions: list[str] | None = None,
+) -> dict[str, FallbackTextReader]:
+    """Map plain-text extensions to a reader that preserves non-UTF-8 text.
+
+    llama-index ships dedicated readers for a few extensions (e.g. .pdf,
+    .docx, .pptx, .ipynb); those keep their default reader. Every other
+    selected extension uses the generic text reader and would otherwise
+    go through SimpleDirectoryReader's standard read, which decodes with
+    errors="ignore" and silently drops undecodable bytes ("crème brûlée"
+    becomes "crme brle", issue #483). Deriving the already-covered set
+    from supported_suffix_fn() keeps this correct across llama-index
+    versions. file_extractor values must be reader instances, not classes.
+    """
+    covered = set(SimpleDirectoryReader.supported_suffix_fn())
+    if extensions is None:
+        extensions = DEFAULT_INDEX_EXTENSIONS
+    return {ext: FallbackTextReader() for ext in extensions if ext.lower() not in covered}
+
+
+class _CaseInsensitiveExtensions(frozenset):
+    """SimpleDirectoryReader tests `path.suffix in required_exts` with the suffix as spelled."""
+
+    def __contains__(self, suffix: object) -> bool:
+        return isinstance(suffix, str) and super().__contains__(suffix.lower())
+
+
+# Plain-text extensions read through FallbackTextReader so Latin-1 /
+# Windows-1252 files keep their accented characters (issue #483).
+TEXT_FILE_EXTRACTOR = _build_text_file_extractor()
 
 
 def _non_negative_int(value: str) -> int:
@@ -87,6 +159,25 @@ def _existing_index_artifacts(index_dir: Path) -> bool:
         and (index_dir / "documents.leann.passages.jsonl").exists()
         and (index_dir / "documents.leann.passages.idx").exists()
     )
+
+
+# Files that the ID map and the HNSW, IVF and FlashLib backends name by an index's stem.
+_STEM_FILE_SUFFIXES = (
+    ".ids.txt",
+    ".index",
+    ".ivf_id_map.json",
+    ".flashlib.npy",
+    ".flashlib_id_map.json",
+    ".flashlib_ivf.pt",
+    ".flashlib_ivf_id_map.json",
+)
+
+
+def _app_index_files(index_dir: Path, file_base: str) -> list[Path]:
+    """Files of the app index <file_base>.leann. The stem files are listed by name: a
+    <file_base>.* glob would also catch another index's or the user's own files."""
+    stem_files = [index_dir / f"{file_base}{suffix}" for suffix in _STEM_FILE_SUFFIXES]
+    return [*index_dir.glob(f"{file_base}.leann*"), *(f for f in stem_files if f.is_file())]
 
 
 def _publish_rebuilt_index(staging_dir: Path, index_dir: Path) -> None:
@@ -148,6 +239,20 @@ def suppress_cpp_output(suppress: bool = True):
     old_sys_stdout = sys.stdout
     old_sys_stderr = sys.stderr
 
+    # Logging handlers keep the stream they were created with, and the old sys.stderr
+    # writes to fd 2, so move them to the real stderr too, or library warnings vanish.
+    loggers = [logging.getLogger()] + [
+        candidate
+        for candidate in logging.Logger.manager.loggerDict.values()
+        if isinstance(candidate, logging.Logger)
+    ]
+    stderr_handlers: list[logging.StreamHandler[Any]] = [
+        handler
+        for logger in loggers
+        for handler in logger.handlers
+        if isinstance(handler, logging.StreamHandler) and handler.stream is old_sys_stderr
+    ]
+
     try:
         # 3. Redirect OS-level fds to /dev/null → silences C++ output
         devnull = os.open(os.devnull, os.O_WRONLY)
@@ -158,11 +263,15 @@ def suppress_cpp_output(suppress: bool = True):
         # 4. Point Python's sys.stdout/stderr at the real terminal
         sys.stdout = py_stdout
         sys.stderr = py_stderr
+        for handler in stderr_handlers:
+            handler.setStream(py_stderr)
 
         yield
     finally:
         # 5. Restore everything
         #    Flush wrappers first (they still need the saved fds to be open)
+        for handler in stderr_handlers:
+            handler.setStream(old_sys_stderr)
         py_stdout.flush()
         py_stderr.flush()
 
@@ -400,12 +509,23 @@ Examples:
             help="Force full rebuild of existing index (without this, build does incremental update: add new files only)",
         )
         build_parser.add_argument(
-            "--graph-degree", type=int, default=32, help="Graph degree (default: 32)"
+            "--graph-degree",
+            type=int,
+            default=None,
+            help="Graph degree (default: backend's own; HNSW M=32, DiskANN 32)",
         )
         build_parser.add_argument(
-            "--complexity", type=int, default=64, help="Build complexity (default: 64)"
+            "--complexity",
+            type=int,
+            default=None,
+            help="Build complexity (default: backend's own; HNSW efConstruction=200, DiskANN 64)",
         )
-        build_parser.add_argument("--num-threads", type=int, default=1)
+        build_parser.add_argument(
+            "--num-threads",
+            type=int,
+            default=None,
+            help="Build threads (default: backend's own; HNSW all cores on Linux, DiskANN 8)",
+        )
         build_parser.add_argument(
             "--compact",
             action=argparse.BooleanOptionalAction,
@@ -724,7 +844,10 @@ Examples:
             help="LLM provider (default: ollama)",
         )
         ask_parser.add_argument(
-            "--model", type=str, default="qwen3:8b", help="Model name (default: qwen3:8b)"
+            "--model",
+            type=str,
+            default=None,
+            help="Model name (default: qwen3:8b for ollama, provider default otherwise)",
         )
         ask_parser.add_argument(
             "--host",
@@ -810,7 +933,10 @@ Examples:
             help="LLM provider (default: ollama)",
         )
         react_parser.add_argument(
-            "--model", type=str, default="qwen3:8b", help="Model name (default: qwen3:8b)"
+            "--model",
+            type=str,
+            default=None,
+            help="Model name (default: qwen3:8b for ollama, provider default otherwise)",
         )
         react_parser.add_argument(
             "--host",
@@ -973,32 +1099,57 @@ Examples:
         """Register current project directory in global registry"""
         register_project_directory()
 
-    def _build_gitignore_parser(self, docs_dir: str):
-        """Build gitignore parser using gitignore-parser library."""
-        from gitignore_parser import parse_gitignore
+    def _build_gitignore_parser(self, docs_dir: str, announce: bool = True):
+        """Build a matcher that applies every .gitignore under docs_dir the way git does."""
+        from gitignore_parser import handle_negation, rule_from_pattern
 
-        # Try to parse the root .gitignore
-        gitignore_path = Path(docs_dir) / ".gitignore"
-
-        if gitignore_path.exists():
-            try:
-                # gitignore-parser automatically handles all subdirectory .gitignore files!
-                matches = parse_gitignore(str(gitignore_path))
-                print(f"📋 Loaded .gitignore from {docs_dir} (includes all subdirectories)")
-                return matches
-            except Exception as e:
-                print(f"Warning: Could not parse .gitignore: {e}")
-        else:
-            print("📋 No .gitignore found")
-
-        # Fallback: basic pattern matching for essential files
+        root = Path(docs_dir).resolve()
+        # Fallback when the root has no .gitignore: basic pattern matching for essential files
         essential_patterns = {".git", ".DS_Store", "__pycache__", "node_modules", ".venv", "venv"}
+        use_essential_patterns = not (root / ".gitignore").exists()
+        # parse_gitignore() reads one file, so collect the rules of each .gitignore with its
+        # directory as base: they apply only below it, and a deeper file's rules win.
+        rules_by_dir: dict[Path, list] = {}
+        scopes: dict[Path, tuple[bool, list]] = {}
 
-        def basic_matches(file_path):
-            path_parts = Path(file_path).parts
-            return any(part in essential_patterns for part in path_parts)
+        def scope(directory: Path) -> tuple[bool, list]:
+            """Whether a directory is ignored, and the rules for the paths directly in it."""
+            if directory not in scopes:
+                ignored, rules = False, []
+                if root in directory.parents:
+                    ignored, rules = scope(directory.parent)
+                    # As in git, nothing can re-include a path inside an ignored directory.
+                    ignored = ignored or handle_negation(directory.as_posix(), rules)
+                scopes[directory] = (ignored, rules + rules_by_dir.get(directory, []))
+            return scopes[directory]
 
-        return basic_matches
+        def matches(file_path) -> bool:
+            path = Path(file_path)
+            if use_essential_patterns and any(part in essential_patterns for part in path.parts):
+                return True
+            ignored, rules = scope(path.parent)
+            return ignored or handle_negation(path.as_posix(), rules)
+
+        for dirpath, dirnames, filenames in os.walk(root):
+            current = Path(dirpath)
+            if ".gitignore" in filenames:
+                gitignore_path = current / ".gitignore"
+                try:
+                    lines = gitignore_path.read_text(encoding="utf-8").splitlines()
+                except (OSError, UnicodeDecodeError) as e:
+                    print(f"Warning: Could not parse {gitignore_path}: {e}")
+                else:
+                    rules = [rule_from_pattern(line, base_path=current) for line in lines]
+                    rules_by_dir[current] = [rule for rule in rules if rule]
+            # Like git, read no .gitignore inside a directory that is itself ignored.
+            dirnames[:] = [d for d in dirnames if d != ".git" and not matches(current / d)]
+
+        if announce:
+            if rules_by_dir:
+                print(f"📋 Loaded {len(rules_by_dir)} .gitignore file(s) from {docs_dir}")
+            else:
+                print("📋 No .gitignore found")
+        return matches
 
     def _should_exclude_file(self, file_path: Path, gitignore_matches) -> bool:
         """Check if a file should be excluded using gitignore parser.
@@ -1263,7 +1414,7 @@ Examples:
                 size_mb = 0
                 try:
                     index_dir = meta_file.parent
-                    for related_file in index_dir.glob(f"{file_base}.leann*"):
+                    for related_file in _app_index_files(index_dir, file_base):
                         size_mb += related_file.stat().st_size / (1024 * 1024)
                 except (OSError, PermissionError):
                     pass
@@ -1482,7 +1633,7 @@ Examples:
                     if file_base:
                         size_mb = sum(
                             f.stat().st_size
-                            for f in match["files_dir"].glob(f"{file_base}.leann*")
+                            for f in _app_index_files(match["files_dir"], file_base)
                             if f.is_file()
                         ) / (1024 * 1024)
                 print(f"      📦 Size: {size_mb:.1f} MB")
@@ -1562,7 +1713,7 @@ Examples:
                 errors = 0
                 # Delete only files that belong to this app index (based on file base)
                 pattern_base = app_file_base or ""
-                for f in index_dir.glob(f"{pattern_base}.leann*"):
+                for f in _app_index_files(index_dir, pattern_base):
                     try:
                         f.unlink()
                         removed += 1
@@ -1655,6 +1806,13 @@ Examples:
         if custom_file_types:
             print(f"Using custom file types: {custom_file_types}")
 
+        code_extensions = parse_include_extensions(custom_file_types)
+        # Explicit paths can include default types not listed in --file-types.
+        text_extractor = (
+            TEXT_FILE_EXTRACTOR | _build_text_file_extractor(code_extensions)
+            if custom_file_types
+            else TEXT_FILE_EXTRACTOR
+        )
         all_documents = []
 
         # Helper to detect hidden path components
@@ -1692,6 +1850,7 @@ Examples:
                         file_docs = SimpleDirectoryReader(
                             parent_dir,
                             input_files=file_list,
+                            file_extractor=text_extractor,
                             # exclude_hidden only affects directory scans; input_files are explicit
                             filename_as_id=True,
                         ).load_data()
@@ -1707,15 +1866,6 @@ Examples:
 
             except Exception as e:
                 print(f"❌ Error processing individual files: {e}")
-
-        # Define file extensions to process
-        if custom_file_types:
-            # Parse custom file types from comma-separated string
-            code_extensions = [ext.strip() for ext in custom_file_types.split(",") if ext.strip()]
-            # Ensure extensions start with a dot
-            code_extensions = [ext if ext.startswith(".") else f".{ext}" for ext in code_extensions]
-        else:
-            code_extensions = list(DEFAULT_INDEX_EXTENSIONS)
 
         # Process each directory
         if directories:
@@ -1734,10 +1884,12 @@ Examples:
             docs_path = Path(docs_dir).resolve()
 
             # Check if we should process PDFs
-            should_process_pdfs = custom_file_types is None or ".pdf" in custom_file_types
+            should_process_pdfs = ".pdf" in code_extensions
 
             if should_process_pdfs:
-                for file_path in docs_path.rglob("*.pdf"):
+                for file_path in docs_path.rglob("*"):
+                    if file_path.suffix.lower() != ".pdf":
+                        continue
                     # Check if file matches any exclude pattern
                     try:
                         # Ensure both paths are resolved before computing relativity
@@ -1774,10 +1926,9 @@ Examples:
                         print(f"Using default reader for {file_path}")
                         try:
                             default_docs = SimpleDirectoryReader(
-                                str(file_path.parent),
-                                exclude_hidden=not include_hidden,
+                                input_files=[str(file_path)],
+                                file_extractor=TEXT_FILE_EXTRACTOR,
                                 filename_as_id=True,
-                                required_exts=[file_path.suffix],
                             ).load_data()
                             documents.extend(default_docs)
                         except Exception as e:
@@ -1810,8 +1961,8 @@ Examples:
                         docs_dir,
                         recursive=True,
                         encoding="utf-8",
-                        required_exts=other_file_extensions,
-                        file_extractor={},  # Use default extractors
+                        required_exts=_CaseInsensitiveExtensions(other_file_extensions),
+                        file_extractor=text_extractor,
                         exclude_hidden=not include_hidden,
                         filename_as_id=True,
                     ).load_data(show_progress=True)
@@ -1954,10 +2105,10 @@ Examples:
 
                 # Use appropriate parser based on file type
                 parser = self.code_parser if is_code_file else self.node_parser
-                nodes = parser.get_nodes_from_documents([doc])
 
-                for node in nodes:
-                    text = node.get_content()
+                # Only the text is embedded, so it gets the whole chunk size
+                # (get_nodes_from_documents would reserve room for the metadata).
+                for text in parser.split_text(doc.get_content()):
                     # For code chunks, trim a partial first line left by overlap
                     # (a valid line starts with digits followed by '|')
                     if is_code_file and text:
@@ -2032,9 +2183,9 @@ Examples:
             "ast_chunk_size": int(args.ast_chunk_size),
             "ast_chunk_overlap": int(args.ast_chunk_overlap),
             "ast_fallback_traditional": bool(args.ast_fallback_traditional),
-            "graph_degree": int(args.graph_degree),
-            "complexity": int(args.complexity),
-            "num_threads": int(args.num_threads),
+            "graph_degree": args.graph_degree,
+            "complexity": args.complexity,
+            "num_threads": args.num_threads,
             "compact": bool(args.compact),
             "recompute": bool(args.recompute),
         }
@@ -2077,12 +2228,19 @@ Examples:
         for root in directories:
             tag = hashlib.sha256(root.encode()).hexdigest()[:12]
             snapshot_path = str(index_dir / f"sync_{tag}.pickle")
+            # Track only what a directory scan in load_documents() would load: a file that
+            # .gitignore excludes must not reach the index through an incremental update,
+            # and editing .gitignore must show up as files added or removed.
+            gitignore_matches = self._build_gitignore_parser(root, announce=False)
             try:
                 fs = FileSynchronizer(
                     root_dir=root,
                     include_extensions=include_extensions,
                     include_hidden=include_hidden,
                     snapshot_path=snapshot_path,
+                    exclude=lambda path, matches=gitignore_matches: self._should_exclude_file(
+                        path, matches
+                    ),
                 )
                 synchronizers.append(fs)
             except Exception as exc:
@@ -2186,6 +2344,32 @@ Examples:
         except Exception:
             return None
 
+    def _existing_index_backend_name(self, index_path: str) -> Optional[str]:
+        """Return the backend_name recorded in an existing index's meta.json.
+
+        Returns None when the index doesn't exist yet. Incremental updates
+        must rebuild with the SAME backend — the parser default (hnsw) would
+        otherwise mismatch an IVF/DiskANN index and update_index rejects it.
+        """
+        meta_path = Path(index_path).with_suffix(".leann.meta.json")
+        if not meta_path.exists():
+            return None
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                return json.load(f).get("backend_name")
+        except Exception:
+            return None
+
+    @staticmethod
+    def _backend_build_options(args) -> dict[str, Any]:
+        """--graph-degree/--complexity/--num-threads when given; otherwise each backend keeps
+        its own default."""
+        return {
+            key: value
+            for key in ("graph_degree", "complexity", "num_threads")
+            if (value := getattr(args, key)) is not None
+        }
+
     def _make_incremental_builder(self, args) -> "LeannBuilder":
         # For incremental updates, the existing index's scheme wins. Otherwise
         # IDs would mix schemes within one index, which breaks lookups.
@@ -2196,16 +2380,23 @@ Examples:
                 f"Note: --id-scheme={args.id_scheme} ignored — index '{args.index_name}' "
                 f"was built with passage_id_scheme={existing_scheme!r}, keeping that."
             )
+        # Same rule for the backend: an IVF/DiskANN index updated with the
+        # parser-default hnsw builder fails inside update_index every rerun.
+        existing_backend = self._existing_index_backend_name(self.get_index_path(args.index_name))
+        backend_name = existing_backend or args.backend_name
+        if existing_backend and args.backend_name != existing_backend:
+            print(
+                f"Note: --backend-name={args.backend_name} ignored — index '{args.index_name}' "
+                f"was built with backend_name={existing_backend!r}, keeping that."
+            )
         return LeannBuilder(
-            backend_name=args.backend_name,
+            backend_name=backend_name,
             embedding_model=args.embedding_model,
             embedding_mode=args.embedding_mode,
             embedding_options=self._build_embedding_options(args) or None,
-            graph_degree=args.graph_degree,
-            complexity=args.complexity,
+            **self._backend_build_options(args),
             is_compact=args.compact,
             is_recompute=args.recompute,
-            num_threads=args.num_threads,
             passage_id_scheme=scheme,
         )
 
@@ -2241,8 +2432,7 @@ Examples:
         offset_file = index_dir / "documents.leann.passages.idx"
         live_ids: set[str] | None = None
         if offset_file.exists():
-            with open(offset_file, "rb") as f:
-                live_ids = set(pickle.load(f).keys())
+            live_ids = set(load_offset_map(offset_file))
         chunk_ids_by_file = self._load_chunk_ids_by_file(passages_file, live_ids=live_ids)
         roots = self._load_sync_roots(index_dir)
         ids_to_remove: list[str] = []
@@ -2288,8 +2478,7 @@ Examples:
         offset_file = index_dir / "documents.leann.passages.idx"
         live_ids: set[str] | None = None
         if offset_file.exists():
-            with open(offset_file, "rb") as f:
-                live_ids = set(pickle.load(f).keys())
+            live_ids = set(load_offset_map(offset_file))
         chunk_ids_by_file = (
             self._load_chunk_ids_by_file(passages_file, live_ids=live_ids)
             if passages_file.exists()
@@ -2446,6 +2635,23 @@ Examples:
         directories, files, _, _ = self._load_sync_scope(index_dir)
         return directories + files
 
+    def _build_scope_matches_recorded(self, index_dir: Path, args) -> bool:
+        """Whether this run's filter scope is the corpus definition recorded for the index.
+
+        The tracked file set depends not only on the corpus but also on the scope the
+        flags re-derive (--file-types, --include-hidden), so an empty tracked set is
+        evidence that the corpus was deleted only when it matches the recorded scope.
+        A scope that cannot be read (no sync_roots.json, e.g. a very old index) keeps
+        the index: "No documents found" is always safe.
+        """
+        directories, files, extensions, include_hidden = self._load_sync_scope(index_dir)
+        if not directories and not files:
+            return False  # no readable recorded scope: a deletion cannot be confirmed
+        return (
+            set(self._parse_file_types(args.file_types)) == set(extensions)
+            and args.include_hidden == include_hidden
+        )
+
     def _resolve_index_for_watch(self, index_name: str) -> Optional[dict[str, Path]]:
         if self.index_exists(index_name):
             index_dir = self.indexes_dir / index_name
@@ -2601,6 +2807,7 @@ Examples:
         token_limit = get_model_token_limit(
             args.embedding_model,
             base_url=embedding_options.get("host") or embedding_options.get("base_url"),
+            provider=args.embedding_mode,
         )
         capped_doc = cap_chunk_size(doc_chunk_size, token_limit)
         capped_code = cap_chunk_size(code_chunk_size, token_limit)
@@ -2736,8 +2943,9 @@ Examples:
                     include_hidden=args.include_hidden,
                     args=args,
                 )
-                # Proceed even when all_texts is empty (e.g. file emptied): we still need to remove old chunks
-                if not all_texts and not (can_ivf_update and (modified_paths or removed_paths)):
+                # Proceed even when all_texts is empty (e.g. files were only deleted): old chunks
+                # still have to go, through the IVF update or the full rebuild below.
+                if not all_texts and not (modified_paths or removed_paths):
                     print("No documents found")
                     return
 
@@ -2787,6 +2995,43 @@ Examples:
                 docs_paths, args.file_types, include_hidden=args.include_hidden, args=args
             )
         if not all_texts:
+            # Nothing loaded. Three cases land here: every tracked file was deleted from
+            # disk — the surviving artifacts would keep serving deleted passages, so drop
+            # them — versus files that still exist but yielded no text, where the index is
+            # still valid and must be kept — versus a corpus this build never observed: a
+            # --docs path that does not exist leaves no synchronizer at all, and a root
+            # without a previous snapshot has nothing to compare against. Deletion must be
+            # observed, never inferred: the evidence is "no tracked path", and
+            # tracked_paths() applies the same membership rules the snapshot uses without
+            # reading file contents — a file that still exists but cannot be read
+            # (permissions) is still a tracked path, so it can never trigger the drop. An
+            # empty synchronizer list makes all() vacuously true, and a snapshot-less root
+            # tracking zero files says nothing about the indexed corpus, so both must fall
+            # through to "No documents found". The tracked set also depends on the build
+            # scope the flags re-derive: a --file-types / --include-hidden value that
+            # matches nothing empties it while every indexed file is still on disk, so the
+            # scope must also be the one the index was built from (see
+            # _build_scope_matches_recorded).
+            if (
+                synchronizers
+                and _existing_index_artifacts(index_dir)
+                and all(fs.tree is not None and not fs.tracked_paths() for fs in synchronizers)
+                and self._build_scope_matches_recorded(index_dir, args)
+            ):
+                import shutil
+
+                # Remove the same directory `leann remove` deletes, then recreate it so
+                # the committed snapshots and sync config record the now-empty corpus
+                # and the next build starts from that state instead of repeating this.
+                shutil.rmtree(index_dir)
+                index_dir.mkdir(parents=True)
+                self._commit_synchronizers(synchronizers)
+                self._write_sync_config_for_docs(index_dir, docs_paths, args, build_config)
+                print(
+                    f"Removed index '{index_name}' because every indexed file was deleted "
+                    f"({index_dir}); `leann remove {index_name}` is the manual equivalent."
+                )
+                return
             print("No documents found")
             return
 
@@ -2803,11 +3048,9 @@ Examples:
             embedding_model=args.embedding_model,
             embedding_mode=args.embedding_mode,
             embedding_options=self._build_embedding_options(args) or None,
-            graph_degree=args.graph_degree,
-            complexity=args.complexity,
+            **self._backend_build_options(args),
             is_compact=args.compact,
             is_recompute=args.recompute,
-            num_threads=args.num_threads,
             passage_id_scheme=getattr(args, "id_scheme", "sequential"),
         )
 
@@ -2923,7 +3166,7 @@ Examples:
             return None
         with open(sync_config_path, encoding="utf-8") as f:
             config = json.load(f)
-        roots = config.get("roots") or []
+        roots = self._load_sync_roots(index_dir)
         if not roots:
             if verbose:
                 print(f"Cannot rebuild '{index_name}': sync config has no document roots.")
@@ -2972,6 +3215,8 @@ Examples:
         add_option("--graph-degree", config_or_backend("graph_degree", "graph_degree"))
         add_option("--complexity", config_or_backend("complexity", "complexity"))
         add_option("--num-threads", config_or_backend("num_threads", "num_threads"))
+        # Indexes from before passage_id_scheme was recorded are sequential, the parser default.
+        add_option("--id-scheme", meta.get("passage_id_scheme"))
 
         compact = (
             build_config["compact"]
@@ -3339,21 +3584,11 @@ Examples:
         if args.embedding_prompt_template:
             provider_options["prompt_template"] = args.embedding_prompt_template
 
-        # Parse --metadata-filters JSON string
-        metadata_filters = None
-        raw_filters = getattr(args, "metadata_filters", None)
-        if raw_filters:
-            try:
-                metadata_filters = json.loads(raw_filters)
-                if not isinstance(metadata_filters, dict):
-                    print(
-                        "Error: --metadata-filters must be a JSON object, "
-                        'e.g. \'{"chapter": {"<=": 5}}\''
-                    )
-                    return
-            except json.JSONDecodeError as e:
-                print(f"Error: --metadata-filters is not valid JSON: {e}")
-                return
+        try:
+            metadata_filters = parse_metadata_filters(getattr(args, "metadata_filters", None))
+        except MetadataFilterError as e:
+            print(f"Error: {e}")
+            return
 
         saved_fd = None
         if json_mode:
@@ -3370,6 +3605,7 @@ Examples:
             searcher = LeannSearcher(
                 index_path=index_path,
                 enable_warmup=args.enable_warmup,
+                recompute_embeddings=args.recompute_embeddings,
                 use_daemon=args.use_daemon,
                 daemon_ttl_seconds=args.daemon_ttl,
             )
@@ -3379,7 +3615,6 @@ Examples:
                 complexity=args.complexity,
                 beam_width=args.beam_width,
                 prune_ratio=args.prune_ratio,
-                recompute_embeddings=args.recompute_embeddings,
                 pruning_strategy=args.pruning_strategy,
                 provider_options=provider_options if provider_options else None,
                 metadata_filters=metadata_filters,
@@ -3477,7 +3712,7 @@ Examples:
             for record in records:
                 cfg = record.get("config_signature", {})
                 print(
-                    f"- pid={record.get('pid')} port={record.get('port')} backend={record.get('backend_module_name')} model={cfg.get('model_name')}"
+                    f"- pid={record.get('pid')} port={record.get('port')} backend={record.get('backend_module_name')} model={cfg.get('model_name')} log={record.get('log_path')}"
                 )
             return
 
@@ -3534,10 +3769,14 @@ Examples:
             )
             return
 
-        print(f"Starting chat with index '{index_name}'...")
-        print(f"Using {args.model} ({args.llm})")
+        llm_config: dict[str, Any] = {"type": args.llm}
+        if args.model is not None:
+            llm_config["model"] = args.model
+        elif args.llm == "ollama":
+            llm_config["model"] = "qwen3:8b"
 
-        llm_config = {"type": args.llm, "model": args.model}
+        print(f"Starting chat with index '{index_name}'...")
+        print(f"Using {llm_config.get('model') or 'default'} ({args.llm})")
         if args.llm == "ollama":
             llm_config["host"] = resolve_ollama_host(args.host)
         elif args.llm == "openai":
@@ -3565,34 +3804,31 @@ Examples:
             resolved_api_key = resolve_minimax_api_key(args.api_key)
             if resolved_api_key:
                 llm_config["api_key"] = resolved_api_key
+        elif args.llm == "novita":
+            llm_config["base_url"] = resolve_novita_base_url(args.api_base)
+            resolved_api_key = resolve_novita_api_key(args.api_key)
+            if resolved_api_key:
+                llm_config["api_key"] = resolved_api_key
         elif args.llm in {"atlascloud", "atlas-cloud", "atlas"}:
             llm_config["type"] = "atlascloud"
-            if args.model == "qwen3:8b":
-                llm_config["model"] = "deepseek-ai/deepseek-v4-pro"
             llm_config["base_url"] = resolve_atlascloud_base_url(args.api_base)
             resolved_api_key = resolve_atlascloud_api_key(args.api_key)
             if resolved_api_key:
                 llm_config["api_key"] = resolved_api_key
 
-        # Parse --metadata-filters JSON string (mirrors `leann search`).
         # Run before constructing LeannChat so invalid filters fail fast without
         # spinning up an embedding server.
-        metadata_filters = None
-        raw_filters = getattr(args, "metadata_filters", None)
-        if raw_filters:
-            try:
-                metadata_filters = json.loads(raw_filters)
-                if not isinstance(metadata_filters, dict):
-                    print(
-                        "Error: --metadata-filters must be a JSON object, "
-                        'e.g. \'{"chapter": {"<=": 5}}\''
-                    )
-                    return
-            except json.JSONDecodeError as e:
-                print(f"Error: --metadata-filters is not valid JSON: {e}")
-                return
+        try:
+            metadata_filters = parse_metadata_filters(getattr(args, "metadata_filters", None))
+        except MetadataFilterError as e:
+            print(f"Error: {e}")
+            return
 
-        chat = LeannChat(index_path=index_path, llm_config=llm_config)
+        chat = LeannChat(
+            index_path=index_path,
+            llm_config=llm_config,
+            recompute_embeddings=args.recompute_embeddings,
+        )
 
         llm_kwargs: dict[str, Any] = {}
         if args.thinking_budget:
@@ -3600,17 +3836,20 @@ Examples:
 
         def _ask_once(prompt: str) -> None:
             query_start_time = time.time()
-            response = chat.ask(
-                prompt,
-                top_k=args.top_k,
-                complexity=args.complexity,
-                beam_width=args.beam_width,
-                prune_ratio=args.prune_ratio,
-                recompute_embeddings=args.recompute_embeddings,
-                pruning_strategy=args.pruning_strategy,
-                metadata_filters=metadata_filters,
-                llm_kwargs=llm_kwargs,
-            )
+            try:
+                response = chat.ask(
+                    prompt,
+                    top_k=args.top_k,
+                    complexity=args.complexity,
+                    beam_width=args.beam_width,
+                    prune_ratio=args.prune_ratio,
+                    pruning_strategy=args.pruning_strategy,
+                    metadata_filters=metadata_filters,
+                    llm_kwargs=llm_kwargs,
+                )
+            except ChatError as e:
+                print(f"Error: {e}")
+                return
             query_completion_time = time.time() - query_start_time
             print(f"LEANN: {response}")
             print(f"The query took {query_completion_time:.3f} seconds to finish")
@@ -3839,10 +4078,14 @@ Examples:
                     index_path = str(meta_file.parent / f"{file_base}.leann")
                 print(f"Found {len(all_matches)} indexes named '{index_name}', using first match")
 
-        print(f"🤖 Starting ReAct agent with index '{index_name}'...")
-        print(f"Using {args.model} ({args.llm})")
+        llm_config: dict[str, Any] = {"type": args.llm}
+        if args.model is not None:
+            llm_config["model"] = args.model
+        elif args.llm == "ollama":
+            llm_config["model"] = "qwen3:8b"
 
-        llm_config = {"type": args.llm, "model": args.model}
+        print(f"🤖 Starting ReAct agent with index '{index_name}'...")
+        print(f"Using {llm_config.get('model') or 'default'} ({args.llm})")
         if args.llm == "ollama":
             llm_config["host"] = resolve_ollama_host(args.host)
         elif args.llm == "openai":
@@ -3869,10 +4112,13 @@ Examples:
             resolved_api_key = resolve_minimax_api_key(args.api_key)
             if resolved_api_key:
                 llm_config["api_key"] = resolved_api_key
+        elif args.llm == "novita":
+            llm_config["base_url"] = resolve_novita_base_url(args.api_base)
+            resolved_api_key = resolve_novita_api_key(args.api_key)
+            if resolved_api_key:
+                llm_config["api_key"] = resolved_api_key
         elif args.llm in {"atlascloud", "atlas-cloud", "atlas"}:
             llm_config["type"] = "atlascloud"
-            if args.model == "qwen3:8b":
-                llm_config["model"] = "deepseek-ai/deepseek-v4-pro"
             llm_config["base_url"] = resolve_atlascloud_base_url(args.api_base)
             resolved_api_key = resolve_atlascloud_api_key(args.api_key)
             if resolved_api_key:
@@ -3894,7 +4140,11 @@ Examples:
             print("📚 Local search only (no Serper API key)")
 
         print(f"\n🔍 Question: {query}\n")
-        answer = agent.run(query, top_k=args.top_k)
+        try:
+            answer = agent.run(query, top_k=args.top_k)
+        except ChatError as e:
+            print(f"Error: {e}")
+            return
         print(f"\n✅ Final Answer:\n{answer}\n")
 
         if agent.search_history:
@@ -4008,9 +4258,14 @@ Examples:
 
 
 def main():
-    import logging
-
     import dotenv
+
+    # Before Python 3.15, Windows encodes piped or redirected output with the ANSI
+    # code page (cp1252, GBK, ...), which can't hold the emoji the CLI prints or
+    # arbitrary passage text. The MCP server captures this output and reads it as UTF-8.
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors=stream.errors)
 
     dotenv.load_dotenv()
 

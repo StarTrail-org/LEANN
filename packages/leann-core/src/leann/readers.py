@@ -1,14 +1,61 @@
-import json
 import os
-import re
-import shutil
 import sqlite3
-from datetime import datetime
+from codecs import BOM_UTF8, BOM_UTF16_BE, BOM_UTF16_LE, BOM_UTF32_BE, BOM_UTF32_LE
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from llama_index.core import Document
 from llama_index.core.readers.base import BaseReader
+
+# Byte-order marks that make a text file describe its own encoding. UTF-32 is
+# checked before UTF-16 because the little-endian UTF-32 mark starts with the
+# UTF-16 little-endian one.
+_TEXT_BOMS = (
+    (BOM_UTF32_LE, "utf-32"),
+    (BOM_UTF32_BE, "utf-32"),
+    (BOM_UTF16_LE, "utf-16"),
+    (BOM_UTF16_BE, "utf-16"),
+    (BOM_UTF8, "utf-8-sig"),
+)
+
+
+def _decode_bom_marked(raw: bytes, path: Path) -> str | None:
+    """Decode ``raw`` with the encoding declared by its byte-order mark.
+
+    Returns ``None`` when the bytes do not start with a known mark, so the
+    caller falls back to its UTF-8 / Windows-1252 chain. A marked file that
+    does not decode cleanly (a truncated or otherwise malformed export) is
+    still read with its declared encoding, replacing only the bad bytes: the
+    mark is strong evidence, and handing UTF-16 or UTF-32 bytes to the cp1252
+    fallback would index the whole document as mojibake to save one character.
+    """
+    for bom, encoding in _TEXT_BOMS:
+        if raw.startswith(bom):
+            try:
+                return raw.decode(encoding)
+            except UnicodeDecodeError:
+                print(
+                    f"⚠️  {path} has a {encoding} byte-order mark but is not valid "
+                    "in that encoding; reading it with replacement characters."
+                )
+                return raw.decode(encoding, errors="replace")
+    return None
+
+
+def _open_sqlite_snapshot(db_path: Path) -> sqlite3.Connection:
+    """Copy a live SQLite database (including committed WAL rows) into memory."""
+    source_uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    source_conn = sqlite3.connect(source_uri, uri=True)
+    conn = sqlite3.connect(":memory:")
+    try:
+        source_conn.backup(conn)
+    except Exception:
+        conn.close()
+        raise
+    finally:
+        source_conn.close()
+    return conn
 
 
 class ChromeHistoryReader(BaseReader):
@@ -136,27 +183,27 @@ class IMessageReader(BaseReader):
         home = Path.home()
         return home / "Library" / "Messages" / "chat.db"
 
-    def _convert_cocoa_timestamp(self, cocoa_timestamp: int) -> str:
+    def _convert_cocoa_timestamp(self, cocoa_timestamp: int | None) -> str:
         """
         Convert Cocoa timestamp to readable format.
 
         Args:
-            cocoa_timestamp: Timestamp in Cocoa format (nanoseconds since 2001-01-01)
+            cocoa_timestamp: Timestamp in Cocoa format (nanoseconds since 2001-01-01 UTC)
 
         Returns:
             Formatted timestamp string
         """
-        if cocoa_timestamp == 0:
+        if not cocoa_timestamp:
             return "Unknown"
 
         try:
             # Cocoa timestamp is nanoseconds since 2001-01-01 00:00:00 UTC
             # Convert to seconds and add to Unix epoch
-            cocoa_epoch = datetime(2001, 1, 1)
+            cocoa_epoch = datetime(2001, 1, 1, tzinfo=timezone.utc)
             unix_timestamp = cocoa_timestamp / 1_000_000_000  # Convert nanoseconds to seconds
             message_time = cocoa_epoch.timestamp() + unix_timestamp
             return datetime.fromtimestamp(message_time).strftime("%Y-%m-%d %H:%M:%S")
-        except (ValueError, OSError):
+        except (TypeError, ValueError, OSError):
             return "Unknown"
 
     def _get_contact_name(self, handle_id: str) -> str:
@@ -201,9 +248,10 @@ class IMessageReader(BaseReader):
             print(f"iMessage database not found at: {db_path}")
             return []
 
+        conn = None
         try:
             # Connect to the database
-            conn = sqlite3.connect(str(db_path))
+            conn = _open_sqlite_snapshot(db_path)
             cursor = conn.cursor()
 
             # Query to get messages with chat and handle information
@@ -257,7 +305,6 @@ class IMessageReader(BaseReader):
                 }
                 messages.append(message)
 
-            conn.close()
             return messages
 
         except sqlite3.Error as e:
@@ -266,6 +313,9 @@ class IMessageReader(BaseReader):
         except Exception as e:
             print(f"Unexpected error reading iMessage database: {e}")
             return []
+        finally:
+            if conn is not None:
+                conn.close()
 
     def _group_messages_by_chat(self, messages: list[dict]) -> dict[int, list[dict]]:
         """
@@ -442,7 +492,6 @@ class AppleMailReader(BaseReader):
         home = Path.home()
         mail_data_path = home / "Library/Mail/V10/MailData"
         envelope_index = mail_data_path / "Envelope Index"
-        temp_db_path = "/tmp/leann_mail_index_copy"
 
         if not envelope_index.exists():
             # Try V9 if V10 doesn't exist
@@ -452,9 +501,9 @@ class AppleMailReader(BaseReader):
                 print("⚠️ Apple Mail Envelope Index not found.")
                 return docs
 
+        conn = None
         try:
-            shutil.copy2(envelope_index, temp_db_path)
-            conn = sqlite3.connect(temp_db_path)
+            conn = _open_sqlite_snapshot(envelope_index)
             cursor = conn.cursor()
 
             # Query to get message subjects, senders, and content previews
@@ -483,13 +532,11 @@ class AppleMailReader(BaseReader):
                         text=content, metadata={"subject": subject or "", "sender": sender or ""}
                     )
                 )
-
-            conn.close()
-            os.remove(temp_db_path)
         except Exception as e:
             print(f"❌ Error reading Apple Mail: {e}")
-            if os.path.exists(temp_db_path):
-                os.remove(temp_db_path)
+        finally:
+            if conn is not None:
+                conn.close()
 
         return docs
 
@@ -501,15 +548,14 @@ class AppleCalendarReader(BaseReader):
         docs: list[Document] = []
         home = Path.home()
         calendar_cache = home / "Library/Calendars/Calendar Cache"
-        temp_db_path = "/tmp/leann_calendar_index_copy"
 
         if not calendar_cache.exists():
             print("⚠️ Apple Calendar Cache not found.")
             return docs
 
+        conn = None
         try:
-            shutil.copy2(calendar_cache, temp_db_path)
-            conn = sqlite3.connect(temp_db_path)
+            conn = _open_sqlite_snapshot(calendar_cache)
             cursor = conn.cursor()
 
             # Query for events
@@ -534,116 +580,11 @@ class AppleCalendarReader(BaseReader):
 
                 content = f"Event: {summary}\nStart: {start}\nEnd: {end}\nLocation: {location or ''}\nDescription: {description or ''}"
                 docs.append(Document(text=content, metadata={"event": summary, "start": start}))
-
-            conn.close()
-            os.remove(temp_db_path)
         except Exception as e:
             print(f"❌ Error reading Apple Calendar: {e}")
-            if os.path.exists(temp_db_path):
-                os.remove(temp_db_path)
-
-        return docs
-
-
-class WeChatHistoryReader(BaseReader):
-    """
-    WeChat chat history reader that extracts chat data from exported JSON files.
-    """
-
-    def __init__(self) -> None:
-        """Initialize."""
-        pass
-
-    def _extract_readable_text(self, content: Any) -> str:
-        if not content:
-            return ""
-        if isinstance(content, dict):
-            text_parts = [
-                str(content.get(f, ""))
-                for f in ["title", "quoted", "content", "text"]
-                if content.get(f)
-            ]
-            return " | ".join(text_parts) if text_parts else ""
-        if not isinstance(content, str):
-            return ""
-        clean_content = re.sub(r"^wxid_[^:]+:\s*", "", content)
-        clean_content = re.sub(r"^[^:]+:\s*", "", clean_content)
-        if clean_content.strip().startswith("<") or "recalled a message" in clean_content:
-            return ""
-        return clean_content.strip()
-
-    def _is_text_message(self, content: Any) -> bool:
-        if not content:
-            return False
-        if isinstance(content, dict):
-            return any(content.get(f) for f in ["title", "quoted", "content", "text"])
-        if not isinstance(content, str):
-            return False
-        if any(tag in content for tag in ["<img", "<emoji", "<voice", "<video", "<appmsg"]):
-            return False
-        if "recalled a message" in content:
-            return False
-        clean_content = re.sub(r"^wxid_[^:]+:\s*", "", content)
-        clean_content = re.sub(r"^[^:]+:\s*", "", clean_content)
-        return len(clean_content.strip()) > 0 and not clean_content.strip().startswith("<")
-
-    def load_data(
-        self, wechat_export_dir: str, max_count: int = 1000, concatenate_messages: bool = True
-    ) -> list[Document]:
-        docs: list[Document] = []
-        if not os.path.exists(wechat_export_dir):
-            print(f"WeChat export directory not found at: {wechat_export_dir}")
-            return docs
-
-        try:
-            json_files = list(Path(wechat_export_dir).glob("*.json"))
-            count = 0
-            for json_file in json_files:
-                if 0 < max_count <= count:
-                    break
-                try:
-                    with open(json_file, encoding="utf-8") as f:
-                        chat_data = json.load(f)
-                    contact_name = json_file.stem
-
-                    messages_text = []
-                    for message in chat_data:
-                        content = message.get("content", "")
-                        if self._is_text_message(content):
-                            readable_text = self._extract_readable_text(content) or message.get(
-                                "message", ""
-                            )
-                            if readable_text.strip():
-                                create_time = message.get("createTime", 0)
-                                time_str = (
-                                    datetime.fromtimestamp(create_time).strftime(
-                                        "%Y-%m-%d %H:%M:%S"
-                                    )
-                                    if create_time
-                                    else "Unknown"
-                                )
-                                sender = "[Me]" if message.get("isSentFromSelf") else "[Contact]"
-                                messages_text.append(f"({time_str}) {sender}: {readable_text}")
-
-                    if messages_text:
-                        if concatenate_messages:
-                            full_text = f"Contact: {contact_name}\n\n" + "\n".join(messages_text)
-                            docs.append(
-                                Document(text=full_text, metadata={"contact_name": contact_name})
-                            )
-                            count += 1
-                        else:
-                            for msg in messages_text:
-                                if 0 < max_count <= count:
-                                    break
-                                docs.append(
-                                    Document(text=msg, metadata={"contact_name": contact_name})
-                                )
-                                count += 1
-                except Exception as e:
-                    print(f"Error reading {json_file}: {e}")
-        except Exception as e:
-            print(f"Error reading WeChat history: {e}")
+        finally:
+            if conn is not None:
+                conn.close()
 
         return docs
 
@@ -687,3 +628,49 @@ class ClaudeReader(BaseReader):
 
     def load_data(self, export_path: str) -> list[Document]:
         return []
+
+
+class FallbackTextReader(BaseReader):
+    """Plain-text reader that preserves accented characters in non-UTF-8 files.
+
+    llama-index's ``SimpleDirectoryReader`` decodes plain-text files with
+    ``errors="ignore"``, so bytes that are not valid UTF-8 are silently
+    dropped ("crème brûlée" becomes "crme brle", see issue #483). This
+    reader instead tries UTF-8 first, falls back to Windows-1252 (cp1252)
+    — the encoding most Latin-1-era editors actually wrote — and finally
+    to UTF-8 with replacement characters, so it never raises on
+    undecodable bytes and never silently loses text.
+
+    A file that starts with a byte-order mark declares its own encoding, so
+    that declaration is honoured before the UTF-8/cp1252 chain is tried. The
+    chain cannot handle it: UTF-16 and UTF-32 exports (Windows Notepad's
+    "Unicode", Excel's "Unicode Text") are accepted by the cp1252 guess and
+    indexed as mojibake, and a UTF-8 BOM survives UTF-8 decoding as a leading
+    U+FEFF in the first chunk.
+    """
+
+    def load_data(
+        self, file_path: str | Path, extra_info: dict | None = None, **kwargs: Any
+    ) -> list[Document]:
+        path = Path(file_path)
+        raw = path.read_bytes()
+        text = _decode_bom_marked(raw, path)
+        if text is not None:
+            return [Document(text=text, metadata=dict(extra_info or {}))]
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            try:
+                text = raw.decode("cp1252")
+            except UnicodeDecodeError:
+                print(
+                    f"⚠️  {path} is not valid UTF-8 or Windows-1252; "
+                    "reading as UTF-8 with replacement characters."
+                )
+                text = raw.decode("utf-8", errors="replace")
+            else:
+                print(
+                    f"⚠️  {path} is not valid UTF-8; reading as Windows-1252 "
+                    "(cp1252) so accented characters are preserved."
+                )
+        return [Document(text=text, metadata=dict(extra_info or {}))]

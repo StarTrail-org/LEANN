@@ -74,6 +74,47 @@ def test_local_only_routing():
     assert "leann_search" in agent.search_history[0]["action"]
 
 
+def test_search_query_can_quote_react_labels():
+    """A protocol label inside the quoted argument is part of the query."""
+    for query in ("Example Action: field", "Format of Final Answer: in ReAct"):
+        searcher = _make_searcher()
+        llm = MagicMock()
+        llm.ask.side_effect = [
+            f'Thought: Check the docs.\nAction: leann_search("{query}")',
+            "Thought: Found it.\nAction: Final Answer: See the template.",
+        ]
+        agent = ReActAgent(searcher=searcher, llm=llm, max_iterations=2)
+
+        assert agent.run("What format does the template use?", top_k=2) == "See the template."
+        searcher.search.assert_called_once_with(query, top_k=2)
+
+
+def test_final_answer_can_quote_a_react_example():
+    """Keep examples in the answer without dispatching the example action."""
+    searcher = _make_searcher()
+    llm = MagicMock()
+    example = 'Use Action: leann_search("docs"), then Final Answer: followed by the answer.'
+    llm.ask.return_value = f"Thought: Done.\nAction: Final Answer: {example}"
+    agent = ReActAgent(searcher=searcher, llm=llm)
+
+    assert agent.run("Give an example.") == example
+    searcher.search.assert_not_called()
+
+
+def test_react_label_boundaries():
+    """Prefer the protocol line over prose without dropping single-line tool calls."""
+    agent = ReActAgent(searcher=_make_searcher(), llm=MagicMock())
+    thought = "Check the Final Answer: field."
+    response = f'Thought: {thought}\n  Action: web_search("Example Action: field")'
+    assert agent._parse_llm_response(response) == (thought, "web_search:Example Action: field")
+    assert agent._parse_llm_response('Thought: Check. Action: web_search("docs")') == (
+        "Check.",
+        "web_search:docs",
+    )
+    query = 'search("Example Final Answer: field")'
+    assert agent._parse_llm_response(query) == (query, "leann_search:Example Final Answer: field")
+
+
 def test_web_only_routing():
     """Agent uses web_search for web queries (mocked)."""
     searcher = _make_searcher()

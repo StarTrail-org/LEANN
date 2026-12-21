@@ -1,5 +1,9 @@
+import sqlite3
+from unittest.mock import Mock
+
+import numpy as np
 import pytest
-from leann.api import Fts5BM25Index
+from leann.api import BACKEND_REGISTRY, Fts5BM25Index, LeannBuilder, LeannSearcher
 
 
 def test_fts5_bm25_matches_chinese_substrings_after_reopen(tmp_path):
@@ -73,3 +77,52 @@ def test_fts5_bm25_splits_mixed_script_query_terms(tmp_path, query):
         assert [result.id for result in reopened.search(query)] == ["database"]
     finally:
         reopened.close()
+
+
+def test_fts5_bm25_search_is_safe_across_threads(tmp_path):
+    """Concurrent search() calls share one sqlite connection; it must be
+    created with check_same_thread=False or multi-threaded servers crash
+    with ProgrammingError on the second thread."""
+    import threading
+
+    db_path = tmp_path / "threads.sqlite"
+    index = Fts5BM25Index(str(db_path))
+    index.fit([{"id": "doc", "text": "concurrent retrieval test"}])
+
+    errors = []
+
+    def worker():
+        try:
+            for _ in range(20):
+                index.search("concurrent")
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    index.close()
+
+    assert not errors, f"cross-thread search raised: {errors[:1]}"
+
+
+def test_searcher_cleanup_closes_bm25_connection(tmp_path, monkeypatch):
+    monkeypatch.setitem(BACKEND_REGISTRY, "bm25-test", Mock())
+    path = str(tmp_path / "docs.leann")
+    builder = LeannBuilder(backend_name="bm25-test", dimensions=2)
+    builder.add_text("coral reefs")
+    builder.build_index_from_arrays(path, ["reef"], np.zeros((1, 2), dtype=np.float32))
+
+    with LeannSearcher(path, enable_warmup=False, recompute_embeddings=False) as searcher:
+        hits = searcher.search("coral", top_k=1, vector_weight=0.0)
+        assert [hit.id for hit in hits] == ["reef"]
+        assert isinstance(searcher.bm25_scorer, Fts5BM25Index)
+        connection = searcher.bm25_scorer._conn
+        assert connection is not None
+
+    # Keep a reference so that dropping the scorer without closing it cannot pass.
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        connection.execute("SELECT 1")
+    searcher.cleanup()
