@@ -9,6 +9,7 @@ import os
 import sys
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Optional
 
@@ -56,6 +57,49 @@ try:
 except json.JSONDecodeError:
     logger.warning("Failed to parse LEANN_EMBEDDING_OPTIONS; ignoring provider options")
     PROVIDER_OPTIONS = {}
+
+# MiB of passage embeddings a server keeps; 0 keeps none. 128 MiB is 87,381 vectors of the
+# default all-MiniLM-L6-v2, a quarter of the ~540 MiB a daemon holds once that model is loaded.
+EMBEDDING_CACHE_MB = int(os.getenv("LEANN_HNSW_EMBEDDING_CACHE_MB", "128"))
+
+
+class PassageEmbeddingCache:
+    """Least-recently-used passage embeddings, bounded by the bytes of the vectors held.
+
+    Not thread-safe: the server reads and fills it only on the one thread that answers its
+    requests (``zmq_server_thread_with_shutdown``).
+    """
+
+    def __init__(self, max_bytes: int):
+        self.max_bytes = max_bytes
+        self.nbytes = 0
+        self._vectors: OrderedDict[Any, np.ndarray] = OrderedDict()
+
+    def __len__(self) -> int:
+        return len(self._vectors)
+
+    def get(self, key: Any) -> Optional[np.ndarray]:
+        """Return the vector kept for key, or None; a hit becomes the most recently used."""
+        vector = self._vectors.get(key)
+        if vector is not None:
+            self._vectors.move_to_end(key)
+        return vector
+
+    def put(self, key: Any, vector: np.ndarray) -> None:
+        """Keep vector for key and drop the least recently used beyond the bound.
+
+        A vector larger than the whole bound is not kept, so a bound of 0 keeps nothing.
+        """
+        if vector.nbytes > self.max_bytes:
+            return
+        previous = self._vectors.pop(key, None)
+        if previous is not None:
+            self.nbytes -= previous.nbytes
+        self._vectors[key] = vector
+        self.nbytes += vector.nbytes
+        while self.nbytes > self.max_bytes:
+            _, evicted = self._vectors.popitem(last=False)
+            self.nbytes -= evicted.nbytes
 
 
 def create_hnsw_embedding_server(
@@ -181,40 +225,62 @@ def create_hnsw_embedding_server(
             embeddings = normalize_l2(embeddings)
         return embeddings
 
-    def _node_embeddings(node_ids: list[Any]) -> tuple[list[int], np.ndarray]:
-        """Embeddings of the nodes that resolve, and their positions in ``node_ids``: a removed
-        passage's stored vector, every other passage recomputed from its text."""
-        texts: list[str] = []
-        text_positions: list[int] = []
-        dead_positions: list[int] = []
+    # A search and the insertions of one update_index() ask for the same passages again and
+    # again. Labels can be the keys: this process reads id_map and the passage offsets once,
+    # and the manager starts a new server when the passage files change. It sees a change by
+    # file size and mtime_ns only: a file rewritten in place with both unchanged keeps this
+    # server, and a cached label then returns the vector of the earlier text.
+    passage_cache = PassageEmbeddingCache(EMBEDDING_CACHE_MB * 1024 * 1024)
+
+    def _passage_embeddings(node_ids: list[Any]) -> tuple[list[int], np.ndarray]:
+        """Return the positions in node_ids that name a passage with text or a removed passage,
+        and their embeddings.
+
+        A removed passage gets the vector its update stored. Only labels missing from the cache
+        are embedded, each once, in one call. A label with no passage or empty text is left out
+        and looked up again next time. A vector with NaN or Inf is returned but not kept, so a
+        faulty embedding affects only the request that computed it.
+        """
+        found_indices: list[int] = []
+        vectors: dict[Any, np.ndarray] = {}
+        texts: dict[Any, str] = {}
+        stored = 0
         for idx, nid in enumerate(node_ids):
-            if nid in dead_rows:
-                dead_positions.append(idx)
-                continue
             try:
-                passage_id = _map_node_id(nid)
-                passage_data = passages.get_passage(passage_id)
-                txt = passage_data.get("text", "")
-                if isinstance(txt, str) and len(txt) > 0:
-                    texts.append(txt)
-                    text_positions.append(idx)
-                else:
-                    logger.error(f"Empty text for passage ID {passage_id}")
+                if nid not in vectors and nid not in texts:
+                    if nid in dead_rows:
+                        vectors[nid] = side_state.dead_vectors[dead_rows[nid]]
+                        stored += 1
+                    elif (cached := passage_cache.get(nid)) is not None:
+                        vectors[nid] = cached
+                    else:
+                        passage_id = _map_node_id(nid)
+                        passage_data = passages.get_passage(passage_id)
+                        txt = passage_data.get("text", "")
+                        if not (isinstance(txt, str) and len(txt) > 0):
+                            logger.error(f"Empty text for passage ID {passage_id}")
+                            continue
+                        texts[nid] = txt
+                found_indices.append(idx)
             except KeyError:
                 logger.error(f"Passage ID {nid} not found")
             except Exception as exc:
                 logger.error(f"Exception looking up passage ID {nid}: {exc}")
 
-        parts = []
-        if dead_positions:
-            parts.append(side_state.dead_vectors[[dead_rows[node_ids[i]] for i in dead_positions]])
         if texts:
-            parts.append(_compute_passage_embeddings(texts))
-            logger.info(f"Computed embeddings for {len(texts)} texts")
-        if not parts:
-            return [], np.zeros((0, embedding_dim), dtype=np.float32)
-        embeddings = np.concatenate(parts).astype(np.float32, copy=False)
-        return dead_positions + text_positions, embeddings
+            embeddings = _compute_passage_embeddings(list(texts.values()))
+            for nid, row in zip(texts, np.asarray(embeddings, dtype=np.float32)):
+                vectors[nid] = row.copy()  # a view would keep the whole batch alive
+                if np.isfinite(row).all():
+                    passage_cache.put(nid, vectors[nid])
+        logger.info(
+            f"Computed embeddings for {len(texts)} texts; {stored} stored for removed passages; "
+            f"{len(vectors) - len(texts) - stored} from the cache, which holds "
+            f"{len(passage_cache)} ({passage_cache.nbytes} bytes)"
+        )
+        if not found_indices:
+            return found_indices, np.empty((0, embedding_dim), dtype=np.float32)
+        return found_indices, np.stack([vectors[node_ids[idx]] for idx in found_indices])
 
     def zmq_server_thread_with_shutdown(shutdown_event):
         """ZMQ server thread that respects shutdown signal.
@@ -286,7 +352,7 @@ def create_hnsw_embedding_server(
             response_distances = [large_distance] * len(node_ids)
 
             try:
-                found_indices, embeddings = _node_embeddings(node_ids)
+                found_indices, embeddings = _passage_embeddings(node_ids)
                 if found_indices:
                     if distance_metric == "l2":
                         partial = np.sum(
@@ -327,21 +393,24 @@ def create_hnsw_embedding_server(
                 flat_data = [0.0] * (dims[0] * dims[1])
 
             try:
-                found_indices, embeddings = _node_embeddings(node_ids)
-                if np.isnan(embeddings).any() or np.isinf(embeddings).any():
-                    logger.error(
-                        f"NaN or Inf detected in embeddings! Requested IDs: {node_ids[:5]}..."
-                    )
-                    dims = [0, embedding_dim]
-                    flat_data = []
-                else:
-                    emb_f32 = np.ascontiguousarray(embeddings, dtype=np.float32)
-                    flat = emb_f32.flatten().tolist()
-                    for j, pos in enumerate(found_indices):
-                        start = pos * embedding_dim
-                        end = start + embedding_dim
-                        if end <= len(flat_data):
-                            flat_data[start:end] = flat[j * embedding_dim : (j + 1) * embedding_dim]
+                found_indices, embeddings = _passage_embeddings(node_ids)
+                if found_indices:
+                    if np.isnan(embeddings).any() or np.isinf(embeddings).any():
+                        logger.error(
+                            f"NaN or Inf detected in embeddings! Requested IDs: {node_ids[:5]}..."
+                        )
+                        dims = [0, embedding_dim]
+                        flat_data = []
+                    else:
+                        emb_f32 = np.ascontiguousarray(embeddings, dtype=np.float32)
+                        flat = emb_f32.flatten().tolist()
+                        for j, pos in enumerate(found_indices):
+                            start = pos * embedding_dim
+                            end = start + embedding_dim
+                            if end <= len(flat_data):
+                                flat_data[start:end] = flat[
+                                    j * embedding_dim : (j + 1) * embedding_dim
+                                ]
             except Exception as exc:
                 logger.error(f"Embedding computation error, returning zeros: {exc}")
 

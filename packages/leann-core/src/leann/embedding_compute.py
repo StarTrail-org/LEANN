@@ -289,20 +289,21 @@ def _query_lmstudio_context_limit(model_name: str, base_url: str) -> Optional[in
     """
     # Inline JavaScript using @lmstudio/sdk
     # Note: Load model temporarily for metadata, then unload to respect JIT auto-evict
-    js_code = f"""
-    const {{ LMStudioClient }} = require('@lmstudio/sdk');
-    (async () => {{
-        try {{
-            const client = new LMStudioClient({{ baseUrl: '{base_url}' }});
-            const model = await client.embedding.load('{model_name}', {{ verbose: false }});
+    js_code = """
+    const { LMStudioClient } = require('@lmstudio/sdk');
+    const [baseUrl, modelName] = process.argv.slice(1);
+    (async () => {
+        try {
+            const client = new LMStudioClient({ baseUrl });
+            const model = await client.embedding.load(modelName, { verbose: false });
             const contextLength = await model.getContextLength();
             await model.unload();  // Unload immediately to respect JIT auto-evict settings
-            console.log(JSON.stringify({{ contextLength, identifier: '{model_name}' }}));
-        }} catch (error) {{
-            console.error(JSON.stringify({{ error: error.message }}));
+            console.log(JSON.stringify({ contextLength, identifier: modelName }));
+        } catch (error) {
+            console.error(JSON.stringify({ error: error.message }));
             process.exit(1);
-        }}
-    }})();
+        }
+    })();
     """
 
     try:
@@ -331,7 +332,7 @@ def _query_lmstudio_context_limit(model_name: str, base_url: str) -> Optional[in
             pass
 
         result = subprocess.run(
-            ["node", "-e", js_code],
+            ["node", "-e", js_code, "--", base_url, model_name],
             capture_output=True,
             text=True,
             timeout=10,
@@ -345,7 +346,11 @@ def _query_lmstudio_context_limit(model_name: str, base_url: str) -> Optional[in
         data = json.loads(result.stdout)
         context_length = data.get("contextLength")
 
-        if context_length and context_length > 0:
+        if (
+            isinstance(context_length, int)
+            and not isinstance(context_length, bool)
+            and context_length > 0
+        ):
             logger.info(f"LM Studio SDK detected {model_name} context length: {context_length}")
             return context_length
 

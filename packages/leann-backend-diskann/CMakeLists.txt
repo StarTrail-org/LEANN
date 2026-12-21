@@ -20,3 +20,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${_MKL_LIB_DIR}/libmkl_core.a"
 endif()
 
 add_subdirectory(third_party/DiskANN)
+
+# `leann build` partitions DiskANN indexes built for recompute (the CLI default) with two tools
+# from the submodule, which graph_partition.py runs from leann_backend_diskann/bin (#448).
+# DiskANN builds index_relayout but skips partitioner in Python builds, so it is built here.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  enable_language(CXX)
+  set(Boost_USE_STATIC_LIBS ON)
+  find_package(Boost REQUIRED CONFIG COMPONENTS program_options)
+  find_package(OpenMP REQUIRED)
+  set(_GRAPH_PARTITION_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/DiskANN/graph_partition")
+  add_executable(partitioner "${_GRAPH_PARTITION_DIR}/src/partitioner.cpp")
+  target_include_directories(partitioner PRIVATE "${_GRAPH_PARTITION_DIR}/include")
+  target_compile_features(partitioner PRIVATE cxx_std_17)
+  target_link_libraries(partitioner PRIVATE Boost::program_options OpenMP::OpenMP_CXX)
+  install(TARGETS partitioner index_relayout RUNTIME DESTINATION leann_backend_diskann/bin)
+endif()

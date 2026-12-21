@@ -79,6 +79,11 @@ def _load_embeddings_pickle(path: str) -> tuple[Any, np.ndarray]:
 PASSAGE_ID_SCHEME_SEQUENTIAL = "sequential"
 PASSAGE_ID_SCHEME_CONTENT_HASH = "content-hash"
 
+# Hybrid search fuses the best _HYBRID_POOL passages of each list: never fewer than top_k, and
+# never more than the search's complexity (the candidate list the vector search keeps) or the
+# number of passages. 50 fits under the default complexity of 64.
+_HYBRID_POOL = 50
+
 _CJK_CHARACTERS = "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af"
 _CJK_RUN = re.compile(f"[{_CJK_CHARACTERS}]+")
 
@@ -110,13 +115,19 @@ def _fts5_cjk_query(query: str) -> str:
 def _vector_scores_are_distances(backend_name: str, distance_metric: str | None) -> bool:
     """Whether a backend's returned 'distances' are lower-is-better.
 
-    faiss (HNSW/IVF) and DiskANN return raw inner product for the
-    inner-product metrics ("mips"/"cosine") — higher is better — but L2
-    distance for "l2". flashlib* backends always return kneighbors L2
+    faiss (HNSW/IVF) returns raw inner product for the inner-product
+    metrics ("mips"/"cosine") — higher is better — but L2 distance for
+    "l2", which IVF uses when the index records no metric. DiskANN returns
+    inner product for "mips" but L2 distance between the normalized
+    vectors for "cosine". flashlib* backends always return kneighbors L2
     distance regardless of the configured metric.
     """
-    metric = (distance_metric or "mips").lower()
-    return metric == "l2" or backend_name.startswith("flashlib")
+    metric = (distance_metric or ("l2" if backend_name == "ivf" else "mips")).lower()
+    return (
+        metric == "l2"
+        or (backend_name == "diskann" and metric == "cosine")
+        or backend_name.startswith("flashlib")
+    )
 
 
 def get_registered_backends() -> list[str]:
@@ -711,17 +722,19 @@ class LeannBuilder:
             return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         return str(len(self.chunks))
 
+    @staticmethod
+    def _explicit_passage_id(metadata: dict[str, Any]) -> Optional[str]:
+        # Integer dataset IDs start at 0. Only a missing, null or empty ID asks
+        # for an automatically assigned one. PassageManager keys offsets by string.
+        value = metadata.get("id")
+        if value is None:
+            return None
+        return str(value) or None
+
     def add_text(self, text: str, metadata: Optional[dict[str, Any]] = None):
         if metadata is None:
             metadata = {}
-        # An explicit ID is honoured even when it is falsy -- integer dataset IDs start
-        # at 0 -- and is stored as a string, because PassageManager keys offsets by the
-        # same string the backend hands back for a label.
-        explicit_id = metadata.get("id")
-        if explicit_id is None or str(explicit_id) == "":
-            passage_id = self._generate_passage_id(text)
-        else:
-            passage_id = str(explicit_id)
+        passage_id = self._explicit_passage_id(metadata) or self._generate_passage_id(text)
         chunk_data = {"id": passage_id, "text": text, "metadata": metadata}
         self.chunks.append(chunk_data)
 
@@ -1240,11 +1253,12 @@ class LeannBuilder:
             if not isinstance(text, str) or not text.strip():
                 continue
             metadata = chunk.setdefault("metadata", {})
-            passage_id = chunk.get("id") or metadata.get("id")
+            explicit_id = self._explicit_passage_id(metadata)
+            passage_id = chunk.get("id") or explicit_id
             # ``add_text()`` also stores a generated ID in ``chunk["id"]``, and under the
             # sequential scheme that ID is this builder's insertion position -- it says
             # nothing about the index being updated, so it must not be treated as taken.
-            positional_id = not metadata.get("id") and (
+            positional_id = explicit_id is None and (
                 self.passage_id_scheme == PASSAGE_ID_SCHEME_SEQUENTIAL
             )
             if passage_id and not positional_id and passage_id in existing_ids:
@@ -1691,7 +1705,10 @@ class LeannSearcher:
                 Example: {"chapter": {"<=": 5}, "tags": {"in": ["fiction", "drama"]}}
             vector_weight: Weight of vector search in hybrid scoring (0.0-1.0).
                 1.0 = pure vector search (default), 0.0 = pure BM25 keyword search,
-                anything in between linearly fuses the two.
+                anything in between linearly fuses the two over each list's best
+                max(top_k, min(50, complexity)) passages, after scaling each list's scores
+                to [0, 1] (vector scores between the worst and the best candidate, BM25 scores
+                by the best), so a hybrid result's score is in [0, 1].
             **kwargs: Backend-specific parameters. Accepts a deprecated `gemma=` alias
                 for `vector_weight`; passing it emits a DeprecationWarning.
 
@@ -1734,6 +1751,8 @@ class LeannSearcher:
                 f"  ⚠️  Requested top_k ({original_top_k}) exceeds total documents ({total_docs})"
             )
             logger.warning(f"  ✅ Auto-adjusted top_k to {top_k} to match available documents")
+        hybrid = 0.0 < vector_weight < 1.0
+        candidates = max(top_k, min(_HYBRID_POOL, complexity, total_docs)) if hybrid else top_k
 
         # Initialize so it's in scope for the query-log path even when only BM25 runs.
         query_embedding: Optional[np.ndarray] = None
@@ -1818,15 +1837,19 @@ class LeannSearcher:
 
             results = self.backend_impl.search(
                 query_embedding,
-                top_k,
+                candidates,
                 **backend_search_kwargs,
             )
 
         # Handle hybrid search
-        if 0.0 < vector_weight < 1.0:
+        if hybrid:
             logger.info(f"  🌟 Hybrid search enabled with vector_weight={vector_weight}")
             bm25_weight = 1.0 - vector_weight
-            bm25_results = self._bm25_search(query, top_k)
+            bm25_results = self._bm25_search(query, candidates)
+            # The two lists are on unrelated scales, so each is scaled to [0, 1] before weighting:
+            # the vector scores after the sign correction below, from the worst (0) to the best
+            # (1); the BM25 scores by the first (the best), as FTS5 scores every match above 0.
+            # A passage missing from a list gets 0 from it.
             hybrid_scores: dict[str, float] = {}
             # Vector scores are similarities for inner-product metrics but
             # distances for L2 (and always for flashlib*), so distance scores
@@ -1836,17 +1859,27 @@ class LeannSearcher:
                 (self.meta_data.get("backend_kwargs") or {}).get("distance_metric"),
             )
             vector_sign = -1.0 if vector_is_distance else 1.0
-            # Add vector search scores (weighted by vector_weight)
             if "labels" in results and "distances" in results:
-                for doc_id, score in zip(results["labels"][0], results["distances"][0]):
-                    hybrid_scores[doc_id] = vector_weight * vector_sign * score
-            # Add BM25 scores (weighted by bm25_weight)
+                # A FAISS backend fills the end of a list shorter than asked with the label -1 and
+                # a sentinel distance (IVF once removals have emptied the lists it probes).
+                vector_hits = [
+                    (doc_id, vector_sign * float(score))
+                    for doc_id, score in zip(results["labels"][0], results["distances"][0])
+                    if doc_id != "-1"
+                ]
+                if vector_hits:
+                    worst = min(score for _, score in vector_hits)
+                    span = max(score for _, score in vector_hits) - worst
+                    for doc_id, score in vector_hits:
+                        scaled = (score - worst) / span if span else 1.0
+                        hybrid_scores[doc_id] = vector_weight * scaled
             for bm25_result in bm25_results:
                 doc_id = bm25_result.id
+                scaled = bm25_result.score / bm25_results[0].score
                 if doc_id in hybrid_scores:
-                    hybrid_scores[doc_id] += bm25_weight * bm25_result.score
+                    hybrid_scores[doc_id] += bm25_weight * scaled
                 else:
-                    hybrid_scores[doc_id] = bm25_weight * bm25_result.score
+                    hybrid_scores[doc_id] = bm25_weight * scaled
 
             sorted_hybrid = sorted(hybrid_scores.items(), key=lambda x: x[1], reverse=True)[:top_k]
             results["labels"] = [[doc_id for doc_id, _ in sorted_hybrid]]
@@ -2081,18 +2114,24 @@ class LeannSearcher:
         return matches[:top_k]
 
     def cleanup(self):
-        """Explicitly cleanup embedding server and backend index resources.
+        """Release the embedding server, backend index and BM25 resources.
         This method should be called after you're done using the searcher,
         especially in test environments or batch processing scenarios.
         On Windows, this releases file handles held by native backends
         (e.g., DiskANN memory-mapped index files).
         """
-        backend = getattr(self.backend_impl, "embedding_server_manager", None)
-        if backend is not None:
-            backend.stop_server()
-        close_fn = getattr(self.backend_impl, "close", None)
-        if close_fn is not None:
-            close_fn()
+        try:
+            backend = getattr(self.backend_impl, "embedding_server_manager", None)
+            if backend is not None:
+                backend.stop_server()
+            close_fn = getattr(self.backend_impl, "close", None)
+            if close_fn is not None:
+                close_fn()
+        finally:
+            close_bm25 = getattr(self.bm25_scorer, "close", None)
+            if close_bm25 is not None:
+                close_bm25()
+                self.bm25_scorer = None
 
     # Enable automatic cleanup patterns
     def __enter__(self):
@@ -2136,7 +2175,7 @@ class LeannChat:
         complexity: int = 64,
         beam_width: int = 1,
         prune_ratio: float = 0.0,
-        recompute_embeddings: bool = True,
+        recompute_embeddings: Optional[bool] = None,
         pruning_strategy: Literal["global", "local", "proportional"] = "global",
         llm_kwargs: Optional[dict[str, Any]] = None,
         expected_zmq_port: int = 5557,
