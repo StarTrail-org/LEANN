@@ -1055,34 +1055,36 @@ class LeannBuilder:
 
         offset_map = load_offset_map(offset_file)
         existing_ids = set(offset_map.keys())
-        removed_ids: list[str] = []
+        removed_ids = (
+            list(remove_passage_ids) if remove_passage_ids and backend_name == "ivf" else []
+        )
+        # Plan the replacement IDs without modifying the persisted index yet.
+        existing_ids.difference_update(removed_ids)
 
-        # IVF: optional delete (for reindex / file-change: remove then re-insert)
-        if remove_passage_ids and backend_name == "ivf":
+        def remove_old_ivf_passages() -> None:
+            if not removed_ids:
+                return
             try:
                 from leann_backend_ivf import remove_ids as ivf_remove_ids
-
-                nremoved = ivf_remove_ids(str(path), remove_passage_ids)
-                if nremoved < len(remove_passage_ids):
-                    logger.warning(
-                        "IVF update_index: removed %d of %d requested passage IDs "
-                        "(some may have been stale).",
-                        nremoved,
-                        len(remove_passage_ids),
-                    )
             except ImportError:
                 raise RuntimeError(
                     "IVF backend required for remove_ids. Install leann-backend-ivf."
                 )
-            for pid in remove_passage_ids:
-                offset_map.pop(pid, None)
-            existing_ids -= set(remove_passage_ids)
-            removed_ids = list(remove_passage_ids)
 
-            # Compact passages.jsonl: rewrite keeping only entries in offset_map
+            nremoved = ivf_remove_ids(str(path), removed_ids)
+            if nremoved < len(removed_ids):
+                logger.warning(
+                    "IVF update_index: removed %d of %d requested passage IDs "
+                    "(some may have been stale).",
+                    nremoved,
+                    len(removed_ids),
+                )
+            for pid in removed_ids:
+                offset_map.pop(pid, None)
             self._compact_passages(passages_file, offset_file, offset_map)
 
         if not self.chunks:
+            remove_old_ivf_passages()
             meta["total_passages"] = len(offset_map)
             with open(meta_path, "w", encoding="utf-8") as f:
                 json.dump(meta, f, indent=2)
@@ -1130,7 +1132,8 @@ class LeannBuilder:
             valid_chunks.append(chunk)
 
         if not valid_chunks:
-            # Remove-only or file emptied: we may have already removed ids, just update meta
+            # A file can become empty; remove its old passages even without replacements.
+            remove_old_ivf_passages()
             meta["total_passages"] = len(offset_map)
             with open(meta_path, "w", encoding="utf-8") as f:
                 json.dump(meta, f, indent=2)
@@ -1186,6 +1189,12 @@ class LeannBuilder:
 
         # IVF: add_vectors then append passages/offset (no ZMQ/server)
         if backend_name == "ivf":
+            if removed_ids and embeddings.shape[0] != len(valid_chunks):
+                raise ValueError(
+                    "The embedding provider must return one vector per replacement passage."
+                )
+            # Keep old passages until the replacement embeddings have been validated.
+            remove_old_ivf_passages()
             for i, chunk in enumerate(valid_chunks):
                 pid = chunk.get("id") or chunk.get("metadata", {}).get("id")
                 if not pid:

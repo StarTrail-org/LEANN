@@ -66,3 +66,61 @@ def test_ivf_refuses_to_build_from_zero_vectors(tmp_path):
 
     with pytest.raises(ValueError, match="zero vectors"):
         builder.build_index_from_arrays(str(tmp_path / "empty.leann"), [], np.zeros((0, 2)))
+
+
+@pytest.mark.parametrize("scenario", ["timeout", "dimensions", "missing-vector", "success"])
+def test_ivf_replacement(tmp_path, scenario):
+    # Use a fresh interpreter for the native IVF backend, as above.
+    script = textwrap.dedent(
+        """
+        import sys
+        from pathlib import Path
+        from unittest.mock import patch
+
+        import leann.api as api
+        import numpy as np
+
+        path, scenario = Path(sys.argv[1]), sys.argv[2]
+        builder = api.LeannBuilder(backend_name="ivf", dimensions=2, nlist=1)
+        builder.add_text("previous text", metadata={"id": "replace-me"})
+        builder.add_text("other text", metadata={"id": "keep-me"})
+        with patch.object(api, "compute_embeddings", return_value=np.eye(2, dtype=np.float32)):
+            builder.build_index(str(path))
+
+        original = {p.name: p.read_bytes() for p in path.parent.iterdir()}
+        updater = api.LeannBuilder(backend_name="ivf", dimensions=2, nlist=1)
+        updater.add_text("replacement text", metadata={"id": "replace-me"})
+        passages = path.parent / (path.name + ".passages.jsonl")
+        if scenario == "success":
+            with patch.object(api, "compute_embeddings", return_value=np.array([[1, 0]], dtype=np.float32)):
+                updater.update_index(str(path), remove_passage_ids=["replace-me"])
+            assert "previous text" not in passages.read_text()
+            assert "replacement text" in passages.read_text() and "other text" in passages.read_text()
+
+            with patch.object(api, "compute_embeddings", side_effect=AssertionError("no text to embed")):
+                updater.update_index(str(path), remove_passage_ids=["keep-me"])
+            assert "replacement text" in passages.read_text() and "other text" not in passages.read_text()
+        else:
+            scenarios = {
+                "timeout": (TimeoutError, {"side_effect": TimeoutError("provider timed out")}),
+                "dimensions": (ValueError, {"return_value": np.ones((1, 3), dtype=np.float32)}),
+                "missing-vector": (ValueError, {"return_value": np.ones((0, 2), dtype=np.float32)}),
+            }
+            expected_error, mock_options = scenarios[scenario]
+            with patch.object(api, "compute_embeddings", **mock_options):
+                try:
+                    updater.update_index(str(path), remove_passage_ids=["replace-me"])
+                except expected_error:
+                    pass
+                else:
+                    raise AssertionError(f"the caller should see {expected_error}")
+            assert {p.name: p.read_bytes() for p in path.parent.iterdir()} == original
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path / "replacement.leann"), scenario],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
