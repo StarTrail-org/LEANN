@@ -313,3 +313,105 @@ class TestLMStudioBridge:
         assert len(warning_or_error_logs) == 0, (
             "Should not log at WARNING/ERROR level for expected failures"
         )
+
+    def test_query_lmstudio_does_not_interpolate_inputs_into_js(self, monkeypatch):
+        """Verify base_url and model_name are passed via argv rather than interpolated into JS."""
+        captured_cmds = []
+        adversarial_url = "ws://localhost:1234/' + process.exit(42) + '"
+        adversarial_model = "--eval'; process.exit(42); //"
+
+        def mock_run(*args, **kwargs):
+            cmd = args[0] if args else kwargs.get("args", [])
+            captured_cmds.append(list(cmd))
+            mock_result = Mock()
+            if cmd and cmd[0] == "npm":
+                mock_result.returncode = 1
+                mock_result.stdout = ""
+                mock_result.stderr = ""
+                return mock_result
+            mock_result.returncode = 0
+            mock_result.stdout = '{"contextLength": 4096, "identifier": "test"}'
+            mock_result.stderr = ""
+            return mock_result
+
+        monkeypatch.setattr("subprocess.run", mock_run)
+
+        limit = _query_lmstudio_context_limit(
+            model_name=adversarial_model, base_url=adversarial_url
+        )
+
+        assert limit == 4096
+        node_cmds = [cmd for cmd in captured_cmds if cmd and cmd[0] == "node"]
+        assert len(node_cmds) == 1
+        node_cmd = node_cmds[0]
+        assert node_cmd[1] == "-e"
+        js_code = node_cmd[2]
+        assert adversarial_url not in js_code
+        assert adversarial_model not in js_code
+        assert node_cmd[3:] == ["--", adversarial_url, adversarial_model]
+
+    def test_query_lmstudio_real_node_handles_special_chars_safely(self, monkeypatch, tmp_path):
+        """Execute the real Node.js script against a stub SDK with adversarial inputs."""
+        import json
+        import shutil
+
+        if shutil.which("node") is None:
+            pytest.skip("node is not installed")
+
+        sdk_dir = tmp_path / "node_modules" / "@lmstudio" / "sdk"
+        sdk_dir.mkdir(parents=True)
+        record_file = tmp_path / "received.json"
+        (sdk_dir / "index.js").write_text(
+            f"""
+const fs = require('fs');
+class LMStudioClient {{
+    constructor(opts) {{
+        this.baseUrl = opts.baseUrl;
+        this.embedding = {{
+            load: async (modelName) => {{
+                fs.writeFileSync({json.dumps(str(record_file))}, JSON.stringify({{
+                    baseUrl: this.baseUrl,
+                    modelName,
+                }}));
+                return {{
+                    getContextLength: async () => 8192,
+                    unload: async () => {{}},
+                }};
+            }},
+        }};
+    }}
+}}
+module.exports = {{ LMStudioClient }};
+""",
+            encoding="utf-8",
+        )
+
+        monkeypatch.setenv("NODE_PATH", str(tmp_path / "node_modules"))
+        adversarial_url = "ws://localhost:1234/'\\n; throw new Error('pwned'); //"
+        adversarial_model = "--evil'; throw new Error('pwned'); \\\\"
+
+        limit = _query_lmstudio_context_limit(
+            model_name=adversarial_model, base_url=adversarial_url
+        )
+
+        assert limit == 8192
+        received = json.loads(record_file.read_text(encoding="utf-8"))
+        assert received == {"baseUrl": adversarial_url, "modelName": adversarial_model}
+
+    def test_query_lmstudio_rejects_boolean_context_length(self, monkeypatch):
+        """Boolean contextLength values should not be accepted as integer token counts."""
+
+        def mock_run(*args, **kwargs):
+            mock_result = Mock()
+            mock_result.returncode = 0
+            mock_result.stdout = '{"contextLength": true, "identifier": "test-model"}'
+            mock_result.stderr = ""
+            return mock_result
+
+        monkeypatch.setattr("subprocess.run", mock_run)
+
+        limit = _query_lmstudio_context_limit(
+            model_name="test-model", base_url="ws://localhost:1234"
+        )
+
+        assert limit is None
