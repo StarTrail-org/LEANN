@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import json
+import logging
 import os
 import pickle
 import re
@@ -39,6 +40,40 @@ from .settings import (
     resolve_openai_base_url,
 )
 from .sync import DEFAULT_INDEX_EXTENSIONS, FileSynchronizer, parse_include_extensions
+
+
+class MetadataFilterError(ValueError):
+    """A `--metadata-filters` value that cannot be used as given.
+
+    Carries the message shown to the user, without the "Error: " prefix the
+    callers add.
+    """
+
+
+def parse_metadata_filters(raw_filters: Optional[str]) -> Optional[dict[str, dict[str, Any]]]:
+    """Parse and validate the `--metadata-filters` JSON string.
+
+    Returns the parsed filters, or None when nothing was passed. Raises
+    MetadataFilterError when the value is unusable, so `leann search` and
+    `leann ask` reject it identically and fail before doing any real work.
+
+    A per-field value must itself be an operator dict, e.g. {"chapter": {"<=": 5}}.
+    A bare value like {"chapter": 5} used to reach the filter engine and crash the
+    search with AttributeError (#540).
+    """
+    if not raw_filters:
+        return None
+    try:
+        filters = json.loads(raw_filters)
+    except json.JSONDecodeError as e:
+        raise MetadataFilterError(f"--metadata-filters is not valid JSON: {e}") from e
+    if not isinstance(filters, dict) or any(
+        not isinstance(spec, dict) for spec in filters.values()
+    ):
+        raise MetadataFilterError(
+            '--metadata-filters must be a JSON object, e.g. \'{"chapter": {"<=": 5}}\''
+        )
+    return filters
 
 
 def _build_text_file_extractor() -> dict[str, FallbackTextReader]:
@@ -124,6 +159,25 @@ def _existing_index_artifacts(index_dir: Path) -> bool:
     )
 
 
+# Files that the ID map and the HNSW, IVF and FlashLib backends name by an index's stem.
+_STEM_FILE_SUFFIXES = (
+    ".ids.txt",
+    ".index",
+    ".ivf_id_map.json",
+    ".flashlib.npy",
+    ".flashlib_id_map.json",
+    ".flashlib_ivf.pt",
+    ".flashlib_ivf_id_map.json",
+)
+
+
+def _app_index_files(index_dir: Path, file_base: str) -> list[Path]:
+    """Files of the app index <file_base>.leann. The stem files are listed by name: a
+    <file_base>.* glob would also catch another index's or the user's own files."""
+    stem_files = [index_dir / f"{file_base}{suffix}" for suffix in _STEM_FILE_SUFFIXES]
+    return [*index_dir.glob(f"{file_base}.leann*"), *(f for f in stem_files if f.is_file())]
+
+
 def _publish_rebuilt_index(staging_dir: Path, index_dir: Path) -> None:
     """Publish a staged full rebuild, restoring the previous directory if publish fails."""
     backup_dir = index_dir.with_name(f".{index_dir.name}.backup-{uuid.uuid4().hex}")
@@ -183,6 +237,20 @@ def suppress_cpp_output(suppress: bool = True):
     old_sys_stdout = sys.stdout
     old_sys_stderr = sys.stderr
 
+    # Logging handlers keep the stream they were created with, and the old sys.stderr
+    # writes to fd 2, so move them to the real stderr too, or library warnings vanish.
+    loggers = [logging.getLogger()] + [
+        candidate
+        for candidate in logging.Logger.manager.loggerDict.values()
+        if isinstance(candidate, logging.Logger)
+    ]
+    stderr_handlers: list[logging.StreamHandler[Any]] = [
+        handler
+        for logger in loggers
+        for handler in logger.handlers
+        if isinstance(handler, logging.StreamHandler) and handler.stream is old_sys_stderr
+    ]
+
     try:
         # 3. Redirect OS-level fds to /dev/null → silences C++ output
         devnull = os.open(os.devnull, os.O_WRONLY)
@@ -193,11 +261,15 @@ def suppress_cpp_output(suppress: bool = True):
         # 4. Point Python's sys.stdout/stderr at the real terminal
         sys.stdout = py_stdout
         sys.stderr = py_stderr
+        for handler in stderr_handlers:
+            handler.setStream(py_stderr)
 
         yield
     finally:
         # 5. Restore everything
         #    Flush wrappers first (they still need the saved fds to be open)
+        for handler in stderr_handlers:
+            handler.setStream(old_sys_stderr)
         py_stdout.flush()
         py_stderr.flush()
 
@@ -770,7 +842,10 @@ Examples:
             help="LLM provider (default: ollama)",
         )
         ask_parser.add_argument(
-            "--model", type=str, default="qwen3:8b", help="Model name (default: qwen3:8b)"
+            "--model",
+            type=str,
+            default=None,
+            help="Model name (default: qwen3:8b for ollama, provider default otherwise)",
         )
         ask_parser.add_argument(
             "--host",
@@ -856,7 +931,10 @@ Examples:
             help="LLM provider (default: ollama)",
         )
         react_parser.add_argument(
-            "--model", type=str, default="qwen3:8b", help="Model name (default: qwen3:8b)"
+            "--model",
+            type=str,
+            default=None,
+            help="Model name (default: qwen3:8b for ollama, provider default otherwise)",
         )
         react_parser.add_argument(
             "--host",
@@ -1334,7 +1412,7 @@ Examples:
                 size_mb = 0
                 try:
                     index_dir = meta_file.parent
-                    for related_file in index_dir.glob(f"{file_base}.leann*"):
+                    for related_file in _app_index_files(index_dir, file_base):
                         size_mb += related_file.stat().st_size / (1024 * 1024)
                 except (OSError, PermissionError):
                     pass
@@ -1553,7 +1631,7 @@ Examples:
                     if file_base:
                         size_mb = sum(
                             f.stat().st_size
-                            for f in match["files_dir"].glob(f"{file_base}.leann*")
+                            for f in _app_index_files(match["files_dir"], file_base)
                             if f.is_file()
                         ) / (1024 * 1024)
                 print(f"      📦 Size: {size_mb:.1f} MB")
@@ -1633,7 +1711,7 @@ Examples:
                 errors = 0
                 # Delete only files that belong to this app index (based on file base)
                 pattern_base = app_file_base or ""
-                for f in index_dir.glob(f"{pattern_base}.leann*"):
+                for f in _app_index_files(index_dir, pattern_base):
                     try:
                         f.unlink()
                         removed += 1
@@ -3133,6 +3211,8 @@ Examples:
         add_option("--graph-degree", config_or_backend("graph_degree", "graph_degree"))
         add_option("--complexity", config_or_backend("complexity", "complexity"))
         add_option("--num-threads", config_or_backend("num_threads", "num_threads"))
+        # Indexes from before passage_id_scheme was recorded are sequential, the parser default.
+        add_option("--id-scheme", meta.get("passage_id_scheme"))
 
         compact = (
             build_config["compact"]
@@ -3500,23 +3580,11 @@ Examples:
         if args.embedding_prompt_template:
             provider_options["prompt_template"] = args.embedding_prompt_template
 
-        # Parse --metadata-filters JSON string
-        metadata_filters = None
-        raw_filters = getattr(args, "metadata_filters", None)
-        if raw_filters:
-            try:
-                metadata_filters = json.loads(raw_filters)
-                if not isinstance(metadata_filters, dict) or any(
-                    not isinstance(spec, dict) for spec in metadata_filters.values()
-                ):
-                    print(
-                        "Error: --metadata-filters must be a JSON object, "
-                        'e.g. \'{"chapter": {"<=": 5}}\''
-                    )
-                    return
-            except json.JSONDecodeError as e:
-                print(f"Error: --metadata-filters is not valid JSON: {e}")
-                return
+        try:
+            metadata_filters = parse_metadata_filters(getattr(args, "metadata_filters", None))
+        except MetadataFilterError as e:
+            print(f"Error: {e}")
+            return
 
         saved_fd = None
         if json_mode:
@@ -3533,6 +3601,7 @@ Examples:
             searcher = LeannSearcher(
                 index_path=index_path,
                 enable_warmup=args.enable_warmup,
+                recompute_embeddings=args.recompute_embeddings,
                 use_daemon=args.use_daemon,
                 daemon_ttl_seconds=args.daemon_ttl,
             )
@@ -3542,7 +3611,6 @@ Examples:
                 complexity=args.complexity,
                 beam_width=args.beam_width,
                 prune_ratio=args.prune_ratio,
-                recompute_embeddings=args.recompute_embeddings,
                 pruning_strategy=args.pruning_strategy,
                 provider_options=provider_options if provider_options else None,
                 metadata_filters=metadata_filters,
@@ -3697,10 +3765,14 @@ Examples:
             )
             return
 
-        print(f"Starting chat with index '{index_name}'...")
-        print(f"Using {args.model} ({args.llm})")
+        llm_config: dict[str, Any] = {"type": args.llm}
+        if args.model is not None:
+            llm_config["model"] = args.model
+        elif args.llm == "ollama":
+            llm_config["model"] = "qwen3:8b"
 
-        llm_config = {"type": args.llm, "model": args.model}
+        print(f"Starting chat with index '{index_name}'...")
+        print(f"Using {llm_config.get('model') or 'default'} ({args.llm})")
         if args.llm == "ollama":
             llm_config["host"] = resolve_ollama_host(args.host)
         elif args.llm == "openai":
@@ -3735,34 +3807,24 @@ Examples:
                 llm_config["api_key"] = resolved_api_key
         elif args.llm in {"atlascloud", "atlas-cloud", "atlas"}:
             llm_config["type"] = "atlascloud"
-            if args.model == "qwen3:8b":
-                llm_config["model"] = "deepseek-ai/deepseek-v4-pro"
             llm_config["base_url"] = resolve_atlascloud_base_url(args.api_base)
             resolved_api_key = resolve_atlascloud_api_key(args.api_key)
             if resolved_api_key:
                 llm_config["api_key"] = resolved_api_key
 
-        # Parse --metadata-filters JSON string (mirrors `leann search`).
         # Run before constructing LeannChat so invalid filters fail fast without
         # spinning up an embedding server.
-        metadata_filters = None
-        raw_filters = getattr(args, "metadata_filters", None)
-        if raw_filters:
-            try:
-                metadata_filters = json.loads(raw_filters)
-                if not isinstance(metadata_filters, dict) or any(
-                    not isinstance(spec, dict) for spec in metadata_filters.values()
-                ):
-                    print(
-                        "Error: --metadata-filters must be a JSON object, "
-                        'e.g. \'{"chapter": {"<=": 5}}\''
-                    )
-                    return
-            except json.JSONDecodeError as e:
-                print(f"Error: --metadata-filters is not valid JSON: {e}")
-                return
+        try:
+            metadata_filters = parse_metadata_filters(getattr(args, "metadata_filters", None))
+        except MetadataFilterError as e:
+            print(f"Error: {e}")
+            return
 
-        chat = LeannChat(index_path=index_path, llm_config=llm_config)
+        chat = LeannChat(
+            index_path=index_path,
+            llm_config=llm_config,
+            recompute_embeddings=args.recompute_embeddings,
+        )
 
         llm_kwargs: dict[str, Any] = {}
         if args.thinking_budget:
@@ -3777,7 +3839,6 @@ Examples:
                     complexity=args.complexity,
                     beam_width=args.beam_width,
                     prune_ratio=args.prune_ratio,
-                    recompute_embeddings=args.recompute_embeddings,
                     pruning_strategy=args.pruning_strategy,
                     metadata_filters=metadata_filters,
                     llm_kwargs=llm_kwargs,
@@ -4013,10 +4074,14 @@ Examples:
                     index_path = str(meta_file.parent / f"{file_base}.leann")
                 print(f"Found {len(all_matches)} indexes named '{index_name}', using first match")
 
-        print(f"🤖 Starting ReAct agent with index '{index_name}'...")
-        print(f"Using {args.model} ({args.llm})")
+        llm_config: dict[str, Any] = {"type": args.llm}
+        if args.model is not None:
+            llm_config["model"] = args.model
+        elif args.llm == "ollama":
+            llm_config["model"] = "qwen3:8b"
 
-        llm_config = {"type": args.llm, "model": args.model}
+        print(f"🤖 Starting ReAct agent with index '{index_name}'...")
+        print(f"Using {llm_config.get('model') or 'default'} ({args.llm})")
         if args.llm == "ollama":
             llm_config["host"] = resolve_ollama_host(args.host)
         elif args.llm == "openai":
@@ -4050,8 +4115,6 @@ Examples:
                 llm_config["api_key"] = resolved_api_key
         elif args.llm in {"atlascloud", "atlas-cloud", "atlas"}:
             llm_config["type"] = "atlascloud"
-            if args.model == "qwen3:8b":
-                llm_config["model"] = "deepseek-ai/deepseek-v4-pro"
             llm_config["base_url"] = resolve_atlascloud_base_url(args.api_base)
             resolved_api_key = resolve_atlascloud_api_key(args.api_key)
             if resolved_api_key:
@@ -4191,8 +4254,6 @@ Examples:
 
 
 def main():
-    import logging
-
     import dotenv
 
     # Before Python 3.15, Windows encodes piped or redirected output with the ANSI
