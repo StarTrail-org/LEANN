@@ -76,12 +76,14 @@ def parse_metadata_filters(raw_filters: Optional[str]) -> Optional[dict[str, dic
     return filters
 
 
-def _build_text_file_extractor() -> dict[str, FallbackTextReader]:
+def _build_text_file_extractor(
+    extensions: list[str] | None = None,
+) -> dict[str, FallbackTextReader]:
     """Map plain-text extensions to a reader that preserves non-UTF-8 text.
 
     llama-index ships dedicated readers for a few extensions (e.g. .pdf,
     .docx, .pptx, .ipynb); those keep their default reader. Every other
-    extension in DEFAULT_INDEX_EXTENSIONS is plain text and would otherwise
+    selected extension uses the generic text reader and would otherwise
     go through SimpleDirectoryReader's standard read, which decodes with
     errors="ignore" and silently drops undecodable bytes ("crème brûlée"
     becomes "crme brle", issue #483). Deriving the already-covered set
@@ -89,9 +91,9 @@ def _build_text_file_extractor() -> dict[str, FallbackTextReader]:
     versions. file_extractor values must be reader instances, not classes.
     """
     covered = set(SimpleDirectoryReader.supported_suffix_fn())
-    return {
-        ext: FallbackTextReader() for ext in DEFAULT_INDEX_EXTENSIONS if ext.lower() not in covered
-    }
+    if extensions is None:
+        extensions = DEFAULT_INDEX_EXTENSIONS
+    return {ext: FallbackTextReader() for ext in extensions if ext.lower() not in covered}
 
 
 class _CaseInsensitiveExtensions(frozenset):
@@ -1804,6 +1806,13 @@ Examples:
         if custom_file_types:
             print(f"Using custom file types: {custom_file_types}")
 
+        code_extensions = parse_include_extensions(custom_file_types)
+        # Explicit paths can include default types not listed in --file-types.
+        text_extractor = (
+            TEXT_FILE_EXTRACTOR | _build_text_file_extractor(code_extensions)
+            if custom_file_types
+            else TEXT_FILE_EXTRACTOR
+        )
         all_documents = []
 
         # Helper to detect hidden path components
@@ -1841,7 +1850,7 @@ Examples:
                         file_docs = SimpleDirectoryReader(
                             parent_dir,
                             input_files=file_list,
-                            file_extractor=TEXT_FILE_EXTRACTOR,
+                            file_extractor=text_extractor,
                             # exclude_hidden only affects directory scans; input_files are explicit
                             filename_as_id=True,
                         ).load_data()
@@ -1857,9 +1866,6 @@ Examples:
 
             except Exception as e:
                 print(f"❌ Error processing individual files: {e}")
-
-        # Define file extensions to process
-        code_extensions = parse_include_extensions(custom_file_types)
 
         # Process each directory
         if directories:
@@ -1956,7 +1962,7 @@ Examples:
                         recursive=True,
                         encoding="utf-8",
                         required_exts=_CaseInsensitiveExtensions(other_file_extensions),
-                        file_extractor=TEXT_FILE_EXTRACTOR,
+                        file_extractor=text_extractor,
                         exclude_hidden=not include_hidden,
                         filename_as_id=True,
                     ).load_data(show_progress=True)
