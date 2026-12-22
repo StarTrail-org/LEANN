@@ -170,6 +170,9 @@ _STEM_FILE_SUFFIXES = (
     ".flashlib_id_map.json",
     ".flashlib_ivf.pt",
     ".flashlib_ivf_id_map.json",
+    "_pq_pivots.bin",
+    "_pq_compressed.bin",
+    "_pq_max_norm.bin",
 )
 
 
@@ -2192,7 +2195,6 @@ Examples:
             "graph_degree": args.graph_degree,
             "complexity": args.complexity,
             "num_threads": args.num_threads,
-            "pq_bytes": args.pq_bytes,
             "compact": bool(args.compact),
             "recompute": bool(args.recompute),
         }
@@ -3222,7 +3224,9 @@ Examples:
         add_option("--graph-degree", config_or_backend("graph_degree", "graph_degree"))
         add_option("--complexity", config_or_backend("complexity", "complexity"))
         add_option("--num-threads", config_or_backend("num_threads", "num_threads"))
-        add_option("--pq-bytes", config_or_backend("pq_bytes", "pq_bytes"))
+        # Not in build_config, which an update overwrites with its own command's options: an
+        # update keeps the index's codes, given --pq-bytes or not.
+        add_option("--pq-bytes", bkw.get("pq_bytes"))
         # Indexes from before passage_id_scheme was recorded are sequential, the parser default.
         add_option("--id-scheme", meta.get("passage_id_scheme"))
 
