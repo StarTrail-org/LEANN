@@ -194,8 +194,10 @@ class ClaudeReader(BaseReader):
         content = ""
         content_fields = ["content", "text", "message", "body"]
         for field in content_fields:
-            content = self._content_to_text(msg_data.get(field))
-            if content:
+            if msg_data.get(field):
+                # Stop even if there is no text: when a message has only tool blocks, the
+                # export's "text" field can hold a "block is not supported" placeholder.
+                content = self._content_to_text(msg_data[field])
                 break
 
         if not content or len(content.strip()) < 3:

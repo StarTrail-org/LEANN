@@ -101,6 +101,20 @@ def test_message_without_text_blocks_falls_back_to_the_text_field(tmp_path):
     assert "An older message" in docs[0].text
 
 
+def test_message_with_only_tool_blocks_does_not_index_the_text_placeholder(tmp_path):
+    placeholder = "This block is not supported on your current device yet."
+    data = [
+        _conversation(
+            _message("human", [{"type": "text", "text": "Look this up"}]),
+            _message("assistant", [{"type": "tool_use", "name": "search"}], text=placeholder),
+        )
+    ]
+    docs = _load(tmp_path, data)
+
+    assert docs[0].metadata["message_count"] == 1
+    assert placeholder not in docs[0].text
+
+
 @pytest.mark.parametrize("chat_messages", [[], None])
 def test_empty_conversation_does_not_hide_the_others(tmp_path, chat_messages):
     empty = {**_conversation(name="Empty"), "chat_messages": chat_messages}
