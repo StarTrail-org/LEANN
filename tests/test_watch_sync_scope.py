@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 from leann.cli import LeannCLI
 from leann.sync import FileSynchronizer
 
@@ -163,3 +164,20 @@ def test_nested_gitignore_rules_take_precedence_as_in_git(tmp_path):
     }
 
     assert ignored == {"notes.txt", "keep/draft.txt", "build/out.md"}
+
+
+@pytest.mark.parametrize("parent", ["node_modules", "venv"])
+def test_a_root_inside_a_skipped_directory_is_indexed(tmp_path, parent):
+    """Naming a package on --docs indexes it; only what is skipped below it stays out."""
+    docs = tmp_path / parent / "some-lib"
+    (docs / "node_modules" / "dep").mkdir(parents=True)
+    (docs / "README.md").write_text("How to use some-lib.", encoding="utf-8")
+    (docs / "node_modules" / "dep" / "README.md").write_text("A dependency.", encoding="utf-8")
+    cli = LeannCLI()
+
+    scanned = {chunk["metadata"]["file_path"] for chunk in cli.load_documents([str(docs)])}
+    [fs] = cli._build_synchronizers([str(docs)], tmp_path / "index")
+
+    expected = {str((docs / "README.md").resolve())}
+    assert {str(Path(p).resolve()) for p in scanned} == expected
+    assert set(fs.generate_file_hashes()) == expected

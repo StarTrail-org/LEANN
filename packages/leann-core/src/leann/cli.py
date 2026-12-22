@@ -1125,7 +1125,9 @@ Examples:
 
         def matches(file_path) -> bool:
             path = Path(file_path)
-            if use_essential_patterns and any(part in essential_patterns for part in path.parts):
+            # Only names below the root count: --docs can itself point inside node_modules.
+            parts = path.relative_to(root).parts if path.is_relative_to(root) else path.parts
+            if use_essential_patterns and any(part in essential_patterns for part in parts):
                 return True
             ignored, rules = scope(path.parent)
             return ignored or handle_negation(path.as_posix(), rules)
