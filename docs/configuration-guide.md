@@ -448,6 +448,8 @@ promising ones.
 - Stores a PQ code of this many bytes per passage next to the index; without it the index and
   every search stay as they were
 - 32 bytes is 1% of a 768-dimensional float32 embedding
+- An `l2` index is refused with `pq_bytes supports the mips and cosine metrics, not l2`: the codes
+  rank neighbors by inner product, which can order them differently from the L2 distance
 - Passages added by LEANN 0.3.9 or earlier get no codes; `--prune-ratio` then needs a rebuild
 
 **`--prune-ratio`** (query time; needs an index built with `--pq-bytes`)
