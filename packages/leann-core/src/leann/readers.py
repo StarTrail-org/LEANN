@@ -1,8 +1,7 @@
 import os
-import shutil
 import sqlite3
 from codecs import BOM_UTF8, BOM_UTF16_BE, BOM_UTF16_LE, BOM_UTF32_BE, BOM_UTF32_LE
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +41,21 @@ def _decode_bom_marked(raw: bytes, path: Path) -> str | None:
                 )
                 return raw.decode(encoding, errors="replace")
     return None
+
+
+def _open_sqlite_snapshot(db_path: Path) -> sqlite3.Connection:
+    """Copy a live SQLite database (including committed WAL rows) into memory."""
+    source_uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    source_conn = sqlite3.connect(source_uri, uri=True)
+    conn = sqlite3.connect(":memory:")
+    try:
+        source_conn.backup(conn)
+    except Exception:
+        conn.close()
+        raise
+    finally:
+        source_conn.close()
+    return conn
 
 
 class ChromeHistoryReader(BaseReader):
@@ -169,27 +183,27 @@ class IMessageReader(BaseReader):
         home = Path.home()
         return home / "Library" / "Messages" / "chat.db"
 
-    def _convert_cocoa_timestamp(self, cocoa_timestamp: int) -> str:
+    def _convert_cocoa_timestamp(self, cocoa_timestamp: int | None) -> str:
         """
         Convert Cocoa timestamp to readable format.
 
         Args:
-            cocoa_timestamp: Timestamp in Cocoa format (nanoseconds since 2001-01-01)
+            cocoa_timestamp: Timestamp in Cocoa format (nanoseconds since 2001-01-01 UTC)
 
         Returns:
             Formatted timestamp string
         """
-        if cocoa_timestamp == 0:
+        if not cocoa_timestamp:
             return "Unknown"
 
         try:
             # Cocoa timestamp is nanoseconds since 2001-01-01 00:00:00 UTC
             # Convert to seconds and add to Unix epoch
-            cocoa_epoch = datetime(2001, 1, 1)
+            cocoa_epoch = datetime(2001, 1, 1, tzinfo=timezone.utc)
             unix_timestamp = cocoa_timestamp / 1_000_000_000  # Convert nanoseconds to seconds
             message_time = cocoa_epoch.timestamp() + unix_timestamp
             return datetime.fromtimestamp(message_time).strftime("%Y-%m-%d %H:%M:%S")
-        except (ValueError, OSError):
+        except (TypeError, ValueError, OSError):
             return "Unknown"
 
     def _get_contact_name(self, handle_id: str) -> str:
@@ -234,9 +248,10 @@ class IMessageReader(BaseReader):
             print(f"iMessage database not found at: {db_path}")
             return []
 
+        conn = None
         try:
             # Connect to the database
-            conn = sqlite3.connect(str(db_path))
+            conn = _open_sqlite_snapshot(db_path)
             cursor = conn.cursor()
 
             # Query to get messages with chat and handle information
@@ -290,7 +305,6 @@ class IMessageReader(BaseReader):
                 }
                 messages.append(message)
 
-            conn.close()
             return messages
 
         except sqlite3.Error as e:
@@ -299,6 +313,9 @@ class IMessageReader(BaseReader):
         except Exception as e:
             print(f"Unexpected error reading iMessage database: {e}")
             return []
+        finally:
+            if conn is not None:
+                conn.close()
 
     def _group_messages_by_chat(self, messages: list[dict]) -> dict[int, list[dict]]:
         """
@@ -475,7 +492,6 @@ class AppleMailReader(BaseReader):
         home = Path.home()
         mail_data_path = home / "Library/Mail/V10/MailData"
         envelope_index = mail_data_path / "Envelope Index"
-        temp_db_path = "/tmp/leann_mail_index_copy"
 
         if not envelope_index.exists():
             # Try V9 if V10 doesn't exist
@@ -485,9 +501,9 @@ class AppleMailReader(BaseReader):
                 print("⚠️ Apple Mail Envelope Index not found.")
                 return docs
 
+        conn = None
         try:
-            shutil.copy2(envelope_index, temp_db_path)
-            conn = sqlite3.connect(temp_db_path)
+            conn = _open_sqlite_snapshot(envelope_index)
             cursor = conn.cursor()
 
             # Query to get message subjects, senders, and content previews
@@ -516,13 +532,11 @@ class AppleMailReader(BaseReader):
                         text=content, metadata={"subject": subject or "", "sender": sender or ""}
                     )
                 )
-
-            conn.close()
-            os.remove(temp_db_path)
         except Exception as e:
             print(f"❌ Error reading Apple Mail: {e}")
-            if os.path.exists(temp_db_path):
-                os.remove(temp_db_path)
+        finally:
+            if conn is not None:
+                conn.close()
 
         return docs
 
@@ -534,15 +548,14 @@ class AppleCalendarReader(BaseReader):
         docs: list[Document] = []
         home = Path.home()
         calendar_cache = home / "Library/Calendars/Calendar Cache"
-        temp_db_path = "/tmp/leann_calendar_index_copy"
 
         if not calendar_cache.exists():
             print("⚠️ Apple Calendar Cache not found.")
             return docs
 
+        conn = None
         try:
-            shutil.copy2(calendar_cache, temp_db_path)
-            conn = sqlite3.connect(temp_db_path)
+            conn = _open_sqlite_snapshot(calendar_cache)
             cursor = conn.cursor()
 
             # Query for events
@@ -567,13 +580,11 @@ class AppleCalendarReader(BaseReader):
 
                 content = f"Event: {summary}\nStart: {start}\nEnd: {end}\nLocation: {location or ''}\nDescription: {description or ''}"
                 docs.append(Document(text=content, metadata={"event": summary, "start": start}))
-
-            conn.close()
-            os.remove(temp_db_path)
         except Exception as e:
             print(f"❌ Error reading Apple Calendar: {e}")
-            if os.path.exists(temp_db_path):
-                os.remove(temp_db_path)
+        finally:
+            if conn is not None:
+                conn.close()
 
         return docs
 

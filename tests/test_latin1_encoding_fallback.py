@@ -12,7 +12,7 @@ Offline: no network, no model downloads.
 from codecs import BOM_UTF8, BOM_UTF16_BE, BOM_UTF16_LE, BOM_UTF32_LE
 
 import pytest
-from leann.cli import TEXT_FILE_EXTRACTOR
+from leann.cli import TEXT_FILE_EXTRACTOR, LeannCLI
 from leann.readers import FallbackTextReader
 from llama_index.core import SimpleDirectoryReader
 
@@ -123,3 +123,23 @@ def test_malformed_bom_keeps_the_text_with_replacement(tmp_path, capsys, raw):
     assert "\ufffd" in doc.text
     assert "not valid UTF-8" not in out
     assert "byte-order mark" in out
+
+
+@pytest.mark.parametrize("suffix", [".rst", ".RST"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_custom_text_extension_preserves_accents(tmp_path, suffix, explicit):
+    path = tmp_path / f"recette{suffix}"
+    path.write_bytes(TEXT.strip().encode("cp1252"))
+
+    chunks = LeannCLI().load_documents(str(path if explicit else tmp_path), custom_file_types="rst")
+
+    assert [chunk["text"] for chunk in chunks] == [TEXT.strip()]
+
+
+def test_custom_extension_keeps_default_reader_for_explicit_text_files(tmp_path):
+    txt = tmp_path / "recette.txt"
+    txt.write_bytes(TEXT.strip().encode("cp1252"))
+
+    chunks = LeannCLI().load_documents(str(txt), custom_file_types="rst")
+
+    assert [chunk["text"] for chunk in chunks] == [TEXT.strip()]

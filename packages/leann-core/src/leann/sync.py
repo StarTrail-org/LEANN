@@ -1,6 +1,7 @@
 import logging
 import os
 import pickle
+import struct
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
@@ -195,6 +196,20 @@ class _SnapshotUnpickler(pickle.Unpickler):
         raise pickle.UnpicklingError("Persistent references are not allowed in a sync snapshot")
 
 
+def _is_valid_snapshot_tree(tree: object) -> bool:
+    if not isinstance(tree, MerkleTree):
+        return False
+    root = getattr(tree, "root", None)
+    if not isinstance(root, MerkleTreeNode):
+        return False
+    if not isinstance(root.hash, str) or not isinstance(root.children, dict):
+        return False
+    return all(
+        isinstance(path, str) and isinstance(node, MerkleTreeNode) and isinstance(node.data, str)
+        for path, node in root.children.items()
+    )
+
+
 class FileSynchronizer:
     def __init__(
         self,
@@ -217,7 +232,11 @@ class FileSynchronizer:
             raise ValueError("This is not a valid directory")
 
         self.ignore_patterns = ignore_patterns
-        self.include_extensions = include_extensions or list(DEFAULT_INDEX_EXTENSIONS)
+        self.include_extensions = (
+            list(DEFAULT_INDEX_EXTENSIONS)
+            if include_extensions is None
+            else list(include_extensions)
+        )
         self.include_hidden = include_hidden
         # Files under root_dir for which this returns True are not tracked (explicit files are).
         self.exclude = exclude
@@ -323,8 +342,8 @@ class FileSynchronizer:
         try:
             with open(self.snapshot_path, "rb") as f:
                 tree = _SnapshotUnpickler(f).load()
-            if not isinstance(tree, MerkleTree):
-                raise pickle.UnpicklingError("Sync snapshot must contain a MerkleTree")
+            if not _is_valid_snapshot_tree(tree):
+                raise pickle.UnpicklingError("Sync snapshot must contain a valid MerkleTree")
             self.tree = tree
         except FileNotFoundError:
             self.tree = None
@@ -335,6 +354,10 @@ class FileSynchronizer:
             AttributeError,
             ImportError,
             IndexError,
+            KeyError,
+            TypeError,
+            ValueError,
+            struct.error,
         ) as exc:
             logger.warning("Cannot load sync snapshot %s: %s", self.snapshot_path, exc)
             self.tree = None

@@ -13,7 +13,7 @@ in CI. Coverage map (bug -> property):
   backend add/remove calls must agree on one consistent live ID set.
 - Hybrid fusion assumed every backend returns lower-is-better distances ->
   ``_vector_scores_are_distances`` must return True exactly for l2 metrics
-  and flashlib* backends.
+  (IVF's default), DiskANN cosine and flashlib* backends.
 - ``Fts5BM25Index`` shared one sqlite connection across threads without
   ``check_same_thread=False`` -> concurrent search must never raise and
   must stay deterministic.
@@ -320,7 +320,13 @@ def test_property_ivf_update_keeps_one_consistent_live_id_set(tmp_path, monkeypa
 @pytest.mark.parametrize(
     "backend_name,distance_metric,expected",
     [
-        (b, m, (m or "mips").lower() == "l2" or b.startswith("flashlib"))
+        (
+            b,
+            m,
+            (m or ("l2" if b == "ivf" else "mips")).lower() == "l2"
+            or (b == "diskann" and (m or "").lower() == "cosine")
+            or b.startswith("flashlib"),
+        )
         for b in ["hnsw", "ivf", "diskann", "flashlib", "flashlib-ivf", "unknown-x"]
         for m in ["mips", "cosine", "l2", "L2", "Cosine", None]
     ],

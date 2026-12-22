@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import json
+import logging
 import os
 import pickle
 import re
@@ -18,6 +19,7 @@ from llama_index.core.node_parser import SentenceSplitter
 from tqdm import tqdm
 
 from .api import Fts5BM25Index, LeannBuilder, LeannChat, LeannSearcher
+from .chat import ChatError
 from .embedding_server_manager import EmbeddingServerManager
 from .index_offsets import load_offset_map
 from .interactive_utils import create_cli_session
@@ -74,12 +76,14 @@ def parse_metadata_filters(raw_filters: Optional[str]) -> Optional[dict[str, dic
     return filters
 
 
-def _build_text_file_extractor() -> dict[str, FallbackTextReader]:
+def _build_text_file_extractor(
+    extensions: list[str] | None = None,
+) -> dict[str, FallbackTextReader]:
     """Map plain-text extensions to a reader that preserves non-UTF-8 text.
 
     llama-index ships dedicated readers for a few extensions (e.g. .pdf,
     .docx, .pptx, .ipynb); those keep their default reader. Every other
-    extension in DEFAULT_INDEX_EXTENSIONS is plain text and would otherwise
+    selected extension uses the generic text reader and would otherwise
     go through SimpleDirectoryReader's standard read, which decodes with
     errors="ignore" and silently drops undecodable bytes ("crème brûlée"
     becomes "crme brle", issue #483). Deriving the already-covered set
@@ -87,9 +91,9 @@ def _build_text_file_extractor() -> dict[str, FallbackTextReader]:
     versions. file_extractor values must be reader instances, not classes.
     """
     covered = set(SimpleDirectoryReader.supported_suffix_fn())
-    return {
-        ext: FallbackTextReader() for ext in DEFAULT_INDEX_EXTENSIONS if ext.lower() not in covered
-    }
+    if extensions is None:
+        extensions = DEFAULT_INDEX_EXTENSIONS
+    return {ext: FallbackTextReader() for ext in extensions if ext.lower() not in covered}
 
 
 class _CaseInsensitiveExtensions(frozenset):
@@ -157,6 +161,25 @@ def _existing_index_artifacts(index_dir: Path) -> bool:
     )
 
 
+# Files that the ID map and the HNSW, IVF and FlashLib backends name by an index's stem.
+_STEM_FILE_SUFFIXES = (
+    ".ids.txt",
+    ".index",
+    ".ivf_id_map.json",
+    ".flashlib.npy",
+    ".flashlib_id_map.json",
+    ".flashlib_ivf.pt",
+    ".flashlib_ivf_id_map.json",
+)
+
+
+def _app_index_files(index_dir: Path, file_base: str) -> list[Path]:
+    """Files of the app index <file_base>.leann. The stem files are listed by name: a
+    <file_base>.* glob would also catch another index's or the user's own files."""
+    stem_files = [index_dir / f"{file_base}{suffix}" for suffix in _STEM_FILE_SUFFIXES]
+    return [*index_dir.glob(f"{file_base}.leann*"), *(f for f in stem_files if f.is_file())]
+
+
 def _publish_rebuilt_index(staging_dir: Path, index_dir: Path) -> None:
     """Publish a staged full rebuild, restoring the previous directory if publish fails."""
     backup_dir = index_dir.with_name(f".{index_dir.name}.backup-{uuid.uuid4().hex}")
@@ -216,6 +239,20 @@ def suppress_cpp_output(suppress: bool = True):
     old_sys_stdout = sys.stdout
     old_sys_stderr = sys.stderr
 
+    # Logging handlers keep the stream they were created with, and the old sys.stderr
+    # writes to fd 2, so move them to the real stderr too, or library warnings vanish.
+    loggers = [logging.getLogger()] + [
+        candidate
+        for candidate in logging.Logger.manager.loggerDict.values()
+        if isinstance(candidate, logging.Logger)
+    ]
+    stderr_handlers: list[logging.StreamHandler[Any]] = [
+        handler
+        for logger in loggers
+        for handler in logger.handlers
+        if isinstance(handler, logging.StreamHandler) and handler.stream is old_sys_stderr
+    ]
+
     try:
         # 3. Redirect OS-level fds to /dev/null → silences C++ output
         devnull = os.open(os.devnull, os.O_WRONLY)
@@ -226,11 +263,15 @@ def suppress_cpp_output(suppress: bool = True):
         # 4. Point Python's sys.stdout/stderr at the real terminal
         sys.stdout = py_stdout
         sys.stderr = py_stderr
+        for handler in stderr_handlers:
+            handler.setStream(py_stderr)
 
         yield
     finally:
         # 5. Restore everything
         #    Flush wrappers first (they still need the saved fds to be open)
+        for handler in stderr_handlers:
+            handler.setStream(old_sys_stderr)
         py_stdout.flush()
         py_stderr.flush()
 
@@ -809,7 +850,10 @@ Examples:
             help="LLM provider (default: ollama)",
         )
         ask_parser.add_argument(
-            "--model", type=str, default="qwen3:8b", help="Model name (default: qwen3:8b)"
+            "--model",
+            type=str,
+            default=None,
+            help="Model name (default: qwen3:8b for ollama, provider default otherwise)",
         )
         ask_parser.add_argument(
             "--host",
@@ -895,7 +939,10 @@ Examples:
             help="LLM provider (default: ollama)",
         )
         react_parser.add_argument(
-            "--model", type=str, default="qwen3:8b", help="Model name (default: qwen3:8b)"
+            "--model",
+            type=str,
+            default=None,
+            help="Model name (default: qwen3:8b for ollama, provider default otherwise)",
         )
         react_parser.add_argument(
             "--host",
@@ -1373,7 +1420,7 @@ Examples:
                 size_mb = 0
                 try:
                     index_dir = meta_file.parent
-                    for related_file in index_dir.glob(f"{file_base}.leann*"):
+                    for related_file in _app_index_files(index_dir, file_base):
                         size_mb += related_file.stat().st_size / (1024 * 1024)
                 except (OSError, PermissionError):
                     pass
@@ -1592,7 +1639,7 @@ Examples:
                     if file_base:
                         size_mb = sum(
                             f.stat().st_size
-                            for f in match["files_dir"].glob(f"{file_base}.leann*")
+                            for f in _app_index_files(match["files_dir"], file_base)
                             if f.is_file()
                         ) / (1024 * 1024)
                 print(f"      📦 Size: {size_mb:.1f} MB")
@@ -1672,7 +1719,7 @@ Examples:
                 errors = 0
                 # Delete only files that belong to this app index (based on file base)
                 pattern_base = app_file_base or ""
-                for f in index_dir.glob(f"{pattern_base}.leann*"):
+                for f in _app_index_files(index_dir, pattern_base):
                     try:
                         f.unlink()
                         removed += 1
@@ -1765,6 +1812,13 @@ Examples:
         if custom_file_types:
             print(f"Using custom file types: {custom_file_types}")
 
+        code_extensions = parse_include_extensions(custom_file_types)
+        # Explicit paths can include default types not listed in --file-types.
+        text_extractor = (
+            TEXT_FILE_EXTRACTOR | _build_text_file_extractor(code_extensions)
+            if custom_file_types
+            else TEXT_FILE_EXTRACTOR
+        )
         all_documents = []
 
         # Helper to detect hidden path components
@@ -1802,7 +1856,7 @@ Examples:
                         file_docs = SimpleDirectoryReader(
                             parent_dir,
                             input_files=file_list,
-                            file_extractor=TEXT_FILE_EXTRACTOR,
+                            file_extractor=text_extractor,
                             # exclude_hidden only affects directory scans; input_files are explicit
                             filename_as_id=True,
                         ).load_data()
@@ -1818,9 +1872,6 @@ Examples:
 
             except Exception as e:
                 print(f"❌ Error processing individual files: {e}")
-
-        # Define file extensions to process
-        code_extensions = parse_include_extensions(custom_file_types)
 
         # Process each directory
         if directories:
@@ -1881,11 +1932,9 @@ Examples:
                         print(f"Using default reader for {file_path}")
                         try:
                             default_docs = SimpleDirectoryReader(
-                                str(file_path.parent),
-                                exclude_hidden=not include_hidden,
+                                input_files=[str(file_path)],
                                 file_extractor=TEXT_FILE_EXTRACTOR,
                                 filename_as_id=True,
-                                required_exts=[file_path.suffix],
                             ).load_data()
                             documents.extend(default_docs)
                         except Exception as e:
@@ -1919,7 +1968,7 @@ Examples:
                         recursive=True,
                         encoding="utf-8",
                         required_exts=_CaseInsensitiveExtensions(other_file_extensions),
-                        file_extractor=TEXT_FILE_EXTRACTOR,
+                        file_extractor=text_extractor,
                         exclude_hidden=not include_hidden,
                         filename_as_id=True,
                     ).load_data(show_progress=True)
@@ -2062,10 +2111,10 @@ Examples:
 
                 # Use appropriate parser based on file type
                 parser = self.code_parser if is_code_file else self.node_parser
-                nodes = parser.get_nodes_from_documents([doc])
 
-                for node in nodes:
-                    text = node.get_content()
+                # Only the text is embedded, so it gets the whole chunk size
+                # (get_nodes_from_documents would reserve room for the metadata).
+                for text in parser.split_text(doc.get_content()):
                     # For code chunks, trim a partial first line left by overlap
                     # (a valid line starts with digits followed by '|')
                     if is_code_file and text:
@@ -3564,6 +3613,7 @@ Examples:
             searcher = LeannSearcher(
                 index_path=index_path,
                 enable_warmup=args.enable_warmup,
+                recompute_embeddings=args.recompute_embeddings,
                 use_daemon=args.use_daemon,
                 daemon_ttl_seconds=args.daemon_ttl,
             )
@@ -3573,7 +3623,6 @@ Examples:
                 complexity=args.complexity,
                 beam_width=args.beam_width,
                 prune_ratio=args.prune_ratio,
-                recompute_embeddings=args.recompute_embeddings,
                 pruning_strategy=args.pruning_strategy,
                 provider_options=provider_options if provider_options else None,
                 metadata_filters=metadata_filters,
@@ -3728,10 +3777,14 @@ Examples:
             )
             return
 
-        print(f"Starting chat with index '{index_name}'...")
-        print(f"Using {args.model} ({args.llm})")
+        llm_config: dict[str, Any] = {"type": args.llm}
+        if args.model is not None:
+            llm_config["model"] = args.model
+        elif args.llm == "ollama":
+            llm_config["model"] = "qwen3:8b"
 
-        llm_config = {"type": args.llm, "model": args.model}
+        print(f"Starting chat with index '{index_name}'...")
+        print(f"Using {llm_config.get('model') or 'default'} ({args.llm})")
         if args.llm == "ollama":
             llm_config["host"] = resolve_ollama_host(args.host)
         elif args.llm == "openai":
@@ -3766,8 +3819,6 @@ Examples:
                 llm_config["api_key"] = resolved_api_key
         elif args.llm in {"atlascloud", "atlas-cloud", "atlas"}:
             llm_config["type"] = "atlascloud"
-            if args.model == "qwen3:8b":
-                llm_config["model"] = "deepseek-ai/deepseek-v4-pro"
             llm_config["base_url"] = resolve_atlascloud_base_url(args.api_base)
             resolved_api_key = resolve_atlascloud_api_key(args.api_key)
             if resolved_api_key:
@@ -3781,7 +3832,11 @@ Examples:
             print(f"Error: {e}")
             return
 
-        chat = LeannChat(index_path=index_path, llm_config=llm_config)
+        chat = LeannChat(
+            index_path=index_path,
+            llm_config=llm_config,
+            recompute_embeddings=args.recompute_embeddings,
+        )
 
         llm_kwargs: dict[str, Any] = {}
         if args.thinking_budget:
@@ -3789,17 +3844,20 @@ Examples:
 
         def _ask_once(prompt: str) -> None:
             query_start_time = time.time()
-            response = chat.ask(
-                prompt,
-                top_k=args.top_k,
-                complexity=args.complexity,
-                beam_width=args.beam_width,
-                prune_ratio=args.prune_ratio,
-                recompute_embeddings=args.recompute_embeddings,
-                pruning_strategy=args.pruning_strategy,
-                metadata_filters=metadata_filters,
-                llm_kwargs=llm_kwargs,
-            )
+            try:
+                response = chat.ask(
+                    prompt,
+                    top_k=args.top_k,
+                    complexity=args.complexity,
+                    beam_width=args.beam_width,
+                    prune_ratio=args.prune_ratio,
+                    pruning_strategy=args.pruning_strategy,
+                    metadata_filters=metadata_filters,
+                    llm_kwargs=llm_kwargs,
+                )
+            except ChatError as e:
+                print(f"Error: {e}")
+                return
             query_completion_time = time.time() - query_start_time
             print(f"LEANN: {response}")
             print(f"The query took {query_completion_time:.3f} seconds to finish")
@@ -4028,10 +4086,14 @@ Examples:
                     index_path = str(meta_file.parent / f"{file_base}.leann")
                 print(f"Found {len(all_matches)} indexes named '{index_name}', using first match")
 
-        print(f"🤖 Starting ReAct agent with index '{index_name}'...")
-        print(f"Using {args.model} ({args.llm})")
+        llm_config: dict[str, Any] = {"type": args.llm}
+        if args.model is not None:
+            llm_config["model"] = args.model
+        elif args.llm == "ollama":
+            llm_config["model"] = "qwen3:8b"
 
-        llm_config = {"type": args.llm, "model": args.model}
+        print(f"🤖 Starting ReAct agent with index '{index_name}'...")
+        print(f"Using {llm_config.get('model') or 'default'} ({args.llm})")
         if args.llm == "ollama":
             llm_config["host"] = resolve_ollama_host(args.host)
         elif args.llm == "openai":
@@ -4065,8 +4127,6 @@ Examples:
                 llm_config["api_key"] = resolved_api_key
         elif args.llm in {"atlascloud", "atlas-cloud", "atlas"}:
             llm_config["type"] = "atlascloud"
-            if args.model == "qwen3:8b":
-                llm_config["model"] = "deepseek-ai/deepseek-v4-pro"
             llm_config["base_url"] = resolve_atlascloud_base_url(args.api_base)
             resolved_api_key = resolve_atlascloud_api_key(args.api_key)
             if resolved_api_key:
@@ -4088,7 +4148,11 @@ Examples:
             print("📚 Local search only (no Serper API key)")
 
         print(f"\n🔍 Question: {query}\n")
-        answer = agent.run(query, top_k=args.top_k)
+        try:
+            answer = agent.run(query, top_k=args.top_k)
+        except ChatError as e:
+            print(f"Error: {e}")
+            return
         print(f"\n✅ Final Answer:\n{answer}\n")
 
         if agent.search_history:
@@ -4202,8 +4266,6 @@ Examples:
 
 
 def main():
-    import logging
-
     import dotenv
 
     # Before Python 3.15, Windows encodes piped or redirected output with the ANSI

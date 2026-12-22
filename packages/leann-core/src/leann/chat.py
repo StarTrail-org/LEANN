@@ -439,6 +439,16 @@ def _report_token_usage(usage: Any, emit: Callable[[str], Any]) -> None:
     )
 
 
+class ChatError(RuntimeError):
+    """Raised when an LLM provider call fails.
+
+    Bindings raise this instead of returning an error string, so callers
+    (e.g. the ReAct loop) can never mistake a provider failure for a
+    normal answer. The original provider exception is chained as
+    ``__cause__``.
+    """
+
+
 class LLMInterface(ABC):
     """Abstract base class for a generic Language Model (LLM) interface."""
 
@@ -523,6 +533,10 @@ class OllamaChat(LLMInterface):
 
         # Handle thinking budget for reasoning models
         options = kwargs.copy()
+        # Ollama calls the output token limit `num_predict` and ignores `max_tokens`
+        max_tokens = options.pop("max_tokens", None)
+        if max_tokens is not None:
+            options.setdefault("num_predict", max_tokens)
         think = None
         thinking_budget = kwargs.get("thinking_budget")
         if thinking_budget:
@@ -571,7 +585,7 @@ class OllamaChat(LLMInterface):
             return full_response
         except requests.exceptions.RequestException as e:
             logger.error(f"Error communicating with Ollama: {e}")
-            return f"Error: Could not get a response from Ollama. Details: {e}"
+            raise ChatError(f"Could not get a response from Ollama. Details: {e}") from e
 
 
 class HFChat(LLMInterface):
@@ -807,7 +821,7 @@ class GeminiChat(LLMInterface):
             return response_text.strip()
         except Exception as e:
             logger.error(f"Error communicating with Gemini: {e}")
-            return f"Error: Could not get a response from Gemini. Details: {e}"
+            raise ChatError(f"Could not get a response from Gemini. Details: {e}") from e
 
 
 class OpenAIChat(LLMInterface):
@@ -851,11 +865,24 @@ class OpenAIChat(LLMInterface):
             "temperature": kwargs.get("temperature", 0.7),
         }
 
+        # Check if this is an o-series or GPT-5/GPT-6 model (partial match for model names)
+        o_series_models = ["o3", "o3-mini", "o4-mini", "o1", "o3-pro", "o3-deep-research"]
+        # The gpt-5*-chat and gpt-6*-chat variants are not reasoning models
+        is_gpt_reasoning = (
+            any(prefix in self.model for prefix in ("gpt-5", "gpt-6")) and "-chat" not in self.model
+        )
+        is_reasoning_model = is_gpt_reasoning or any(
+            model in self.model for model in o_series_models
+        )
+
         # Handle max_tokens vs max_completion_tokens based on model
         max_tokens = kwargs.get("max_tokens", 1000)
-        if any(name in self.model for name in ("o1", "o3", "o4", "gpt-5")):
-            # o-series and GPT-5 models use max_completion_tokens
-            params["max_completion_tokens"] = max_tokens
+        if any(name in self.model for name in ("o1", "o3", "o4", "gpt-5", "gpt-6")):
+            # o-series and GPT-5/GPT-6 models use max_completion_tokens. For reasoning models it
+            # also counts reasoning tokens, so the default, meant for the answer, is not
+            # sent to them; a max_tokens the caller passes still is.
+            if "max_tokens" in kwargs or not is_reasoning_model:
+                params["max_completion_tokens"] = max_tokens
             params["temperature"] = 1.0
         else:
             # Other models use max_tokens
@@ -864,11 +891,7 @@ class OpenAIChat(LLMInterface):
         # Handle thinking budget for reasoning models
         thinking_budget = kwargs.get("thinking_budget")
         if thinking_budget and thinking_budget in ["low", "medium", "high"]:
-            # Check if this is an o-series or GPT-5 model (partial match for model names)
-            o_series_models = ["o3", "o3-mini", "o4-mini", "o1", "o3-pro", "o3-deep-research"]
-            # The gpt-5*-chat variants are not reasoning models
-            is_gpt5_reasoning = "gpt-5" in self.model and "-chat" not in self.model
-            if is_gpt5_reasoning or any(model in self.model for model in o_series_models):
+            if is_reasoning_model:
                 # Use the correct OpenAI reasoning parameter format
                 params["reasoning_effort"] = thinking_budget
                 logger.info(f"Applied reasoning_effort={thinking_budget} to model {self.model}")
@@ -892,7 +915,7 @@ class OpenAIChat(LLMInterface):
             return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with OpenAI: {e}")
-            return f"Error: Could not get a response from OpenAI. Details: {e}"
+            raise ChatError(f"Could not get a response from OpenAI. Details: {e}") from e
 
 
 class AnthropicChat(LLMInterface):
@@ -971,7 +994,7 @@ class AnthropicChat(LLMInterface):
             return response_text.strip()
         except Exception as e:
             logger.error(f"Error communicating with Anthropic: {e}")
-            return f"Error: Could not get a response from Anthropic. Details: {e}"
+            raise ChatError(f"Could not get a response from Anthropic. Details: {e}") from e
 
 
 class MiniMaxChat(LLMInterface):
@@ -1037,7 +1060,7 @@ class MiniMaxChat(LLMInterface):
             return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with MiniMax: {e}")
-            return f"Error: Could not get a response from MiniMax. Details: {e}"
+            raise ChatError(f"Could not get a response from MiniMax. Details: {e}") from e
 
 
 class NovitaChat(LLMInterface):
@@ -1105,7 +1128,7 @@ class NovitaChat(LLMInterface):
             return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with Novita: {e}")
-            return f"Error: Could not get a response from Novita. Details: {e}"
+            raise ChatError(f"Could not get a response from Novita. Details: {e}") from e
 
 
 class AtlasCloudChat(LLMInterface):
@@ -1162,7 +1185,7 @@ class AtlasCloudChat(LLMInterface):
             return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with Atlas Cloud: {e}")
-            return f"Error: Could not get a response from Atlas Cloud. Details: {e}"
+            raise ChatError(f"Could not get a response from Atlas Cloud. Details: {e}") from e
 
 
 class LiteLLMChat(LLMInterface):
@@ -1265,7 +1288,7 @@ class LiteLLMChat(LLMInterface):
             return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with LiteLLM: {e}")
-            return f"Error: Could not get a response from LiteLLM. Details: {e}"
+            raise ChatError(f"Could not get a response from LiteLLM. Details: {e}") from e
 
 
 class SimulatedChat(LLMInterface):

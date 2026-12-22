@@ -17,10 +17,19 @@ import re
 from typing import Any
 
 from .api import LeannSearcher, SearchResult
-from .chat import LLMInterface, get_llm
+from .chat import ChatError, LLMInterface, get_llm
 from .web_search import WebSearcher
 
 logger = logging.getLogger(__name__)
+
+
+def _find_react_field(response: str) -> re.Match[str] | None:
+    """Prefer the first protocol line, but also accept single-line model replies."""
+    label = r"((?:Action:\s*)?Final Answer:|Action:)"
+    field = re.search(r"^[ \t]*" + label, response, re.MULTILINE)
+    if field or re.match(r"\s*(?:leann_)?search\(", response, re.IGNORECASE):
+        return field
+    return re.search(label, response)
 
 
 class ReActAgent:
@@ -135,27 +144,15 @@ class ReActAgent:
             "leann_search:query", "web_search:query", "visit_page:url",
             or None if the agent wants to give a final answer.
         """
-        thought = ""
+        field = _find_react_field(response)
+        preamble = response[: field.start()] if field else response
+        thought = preamble.split("Thought:", 1)[-1].strip()
         action = None
 
-        if "Thought:" in response:
-            thought_part = response.split("Thought:")[1]
-            if "Action:" in thought_part:
-                thought = thought_part.split("Action:")[0].strip()
-            elif "Final Answer:" in thought_part:
-                thought = thought_part.split("Final Answer:")[0].strip()
-            else:
-                thought = thought_part.strip()
-        else:
-            if "Action:" in response or "Final Answer:" in response:
-                thought = response.split("Action:")[0].split("Final Answer:")[0].strip()
-            else:
-                thought = response.strip()
-
-        if "Final Answer:" in response:
-            action = None
-        elif "Action:" in response:
-            action_part = response.split("Action:")[1].strip()
+        if field:
+            if field.group(1) != "Action:":
+                return thought, None
+            action_part = response[field.end() :].strip()
 
             match = re.search(
                 r"""(web_search|leann_search|visit_page|search)\((["'])(.+?)\2\)""",
@@ -198,18 +195,25 @@ class ReActAgent:
             prompt = self._create_react_prompt(question, iteration, previous_observations)
 
             logger.info("Getting LLM reasoning...")
-            response = self.llm.ask(prompt)
+            try:
+                response = self.llm.ask(prompt)
+            except ChatError as e:
+                # A provider failure is not an answer: stop instead of
+                # parsing the error as a final answer and discarding the
+                # observations gathered so far.
+                raise ChatError(
+                    f"LLM call failed on iteration {iteration}/{self.max_iterations}: {e}"
+                ) from e
 
             thought, action = self._parse_llm_response(response)
             logger.info(f"Thought: {thought}")
 
             if action is None:
-                if "Final Answer:" in response:
-                    final_answer = response.split("Final Answer:")[1].strip()
+                field = _find_react_field(response)
+                if field and field.group(1) != "Action:":
+                    final_answer = response[field.end() :].strip()
                 else:
-                    final_answer = response.strip()
-                    if "Action:" in final_answer:
-                        final_answer = final_answer.split("Action:")[0].strip()
+                    final_answer = (response[: field.start()] if field else response).strip()
 
                 logger.info(f"Final answer: {final_answer}")
                 return final_answer
@@ -293,7 +297,10 @@ All search results:
 
 Provide your final answer now.
 """
-        final_answer = self.llm.ask(final_prompt)
+        try:
+            final_answer = self.llm.ask(final_prompt)
+        except ChatError as e:
+            raise ChatError(f"LLM call failed while producing the final answer: {e}") from e
         return final_answer.strip()
 
 

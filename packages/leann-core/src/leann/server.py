@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,23 @@ def _ensure_fastapi():
     return FastAPI, HTTPException, BaseModel
 
 
+def _validate_index_name(index_name: str, indexes_dir: Path) -> None:
+    """Validate that an HTTP index name stays strictly within ``indexes_dir``."""
+    if (
+        not index_name
+        or index_name in {".", ".."}
+        or "/" in index_name
+        or "\\" in index_name
+        or "\x00" in index_name
+    ):
+        raise ValueError(f"Invalid index name: {index_name!r}")
+
+    indexes_root = indexes_dir.resolve()
+    candidate_dir = (indexes_dir / index_name).resolve()
+    if candidate_dir == indexes_root or not candidate_dir.is_relative_to(indexes_root):
+        raise ValueError(f"Invalid index name: {index_name!r}")
+
+
 def _resolve_index_path(index_name: str) -> str:
     """
     Resolve an index path for the HTTP server.
@@ -68,6 +86,7 @@ def _resolve_index_path(index_name: str) -> str:
     This keeps behavior predictable when running `leann serve` from a project root.
     """
     cli = LeannCLI()
+    _validate_index_name(index_name, cli.indexes_dir)
     index_path = cli.get_index_path(index_name)
     if not cli.index_exists(index_name):
         raise FileNotFoundError(
@@ -125,6 +144,10 @@ def create_app():
         version="0.1.0",
     )
 
+    # Searches run one at a time: each one may start or attach to the embedding
+    # server on the same port, which is not safe to do from several threads at once.
+    search_lock = threading.Lock()
+
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
@@ -137,26 +160,37 @@ def create_app():
         return _list_current_project_indexes()
 
     @app.post("/indexes/{index_name}/search", response_model=list[SearchResultModel])
-    async def search_index(index_name: str, body: SearchRequest):
+    def search_index(index_name: str, body: SearchRequest):
         """
         Run semantic search against an existing LEANN index.
+
+        A plain ``def`` on purpose: loading the index and searching block, so FastAPI
+        must run this in its thread pool to keep the event loop free for other requests.
         """
         try:
             index_path = _resolve_index_path(index_name)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
         except FileNotFoundError as e:
-            raise HTTPException(status_code=404, detail=str(e))
+            raise HTTPException(status_code=404, detail=str(e)) from e
 
-        searcher = LeannSearcher(index_path=index_path)
-        results = searcher.search(
-            query=body.query,
-            top_k=body.top_k,
-            complexity=body.complexity,
-            beam_width=body.beam_width,
-            prune_ratio=body.prune_ratio,
-            recompute_embeddings=body.recompute_embeddings,
-            pruning_strategy=body.pruning_strategy,  # type: ignore[arg-type]
-            use_grep=body.use_grep,
-        )
+        with search_lock:
+            searcher = LeannSearcher(index_path=index_path)
+            try:
+                results = searcher.search(
+                    query=body.query,
+                    top_k=body.top_k,
+                    complexity=body.complexity,
+                    beam_width=body.beam_width,
+                    prune_ratio=body.prune_ratio,
+                    recompute_embeddings=body.recompute_embeddings,
+                    pruning_strategy=body.pruning_strategy,  # type: ignore[arg-type]
+                    use_grep=body.use_grep,
+                )
+            finally:
+                cleanup = getattr(searcher, "cleanup", None)
+                if callable(cleanup):
+                    cleanup()
 
         # Normalize into JSON-serializable structures
         return [
