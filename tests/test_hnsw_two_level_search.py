@@ -52,6 +52,8 @@ def embed_log(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("PYTHONPATH", support + (os.pathsep + existing if existing else ""))
     log = tmp_path / "embedded.log"
     monkeypatch.setenv("LEANN_TEST_EMBED_LOG", str(log))
+    # With the server's cache, a search embeds only what no earlier search did.
+    monkeypatch.setenv("LEANN_HNSW_EMBEDDING_CACHE_MB", "0")
     monkeypatch.setattr(
         searcher_base,
         "EmbeddingServerManager",
