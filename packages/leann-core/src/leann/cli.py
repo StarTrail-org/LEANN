@@ -1173,12 +1173,15 @@ Examples:
                     gitmodules_path = current_dir / ".gitmodules"
                     if gitmodules_path.exists():
                         # Read .gitmodules to check if this path is a submodule
-                        gitmodules_content = gitmodules_path.read_text()
+                        gitmodules_content = gitmodules_path.read_text(encoding="utf-8")
                         # Convert path to relative to git root
                         try:
                             relative_path = path.resolve().relative_to(current_dir)
-                            # Check if this path appears in .gitmodules
-                            return f"path = {relative_path}" in gitmodules_content
+                            # Compare whole paths: "src" is not the submodule "src/vendor/lib"
+                            submodule_paths = re.findall(
+                                r"^\s*path\s*=\s*(.+?)\s*$", gitmodules_content, re.MULTILINE
+                            )
+                            return relative_path.as_posix() in submodule_paths
                         except ValueError:
                             # Path is not under git root
                             return False
