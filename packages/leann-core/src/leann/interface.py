@@ -3,6 +3,9 @@ from typing import Any, Literal, Optional
 
 import numpy as np
 
+# A graph search visits about this many passages for each unit of its complexity.
+VISITS_PER_COMPLEXITY = 15
+
 
 class LeannBackendBuilderInterface(ABC):
     """Backend interface for building indexes"""
@@ -70,6 +73,31 @@ class LeannBackendSearcherInterface(ABC):
             {"labels": [...], "distances": [...]}
         """
         pass
+
+    def search_among(
+        self,
+        query: np.ndarray,
+        passage_ids: set[str],
+        top_k: int,
+        complexity: int = 64,
+        zmq_port: Optional[int] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Find the nearest neighbors among the given passages only, by scoring each of them
+
+        Optional: a filtered search uses it, and falls back on search() when it returns None.
+
+        Args:
+            query: Query vector (1, D)
+            passage_ids: IDs of the passages to score
+            top_k: Number of nearest neighbors to return
+            complexity: The complexity that search() would need to find as many of them
+            zmq_port: ZMQ port for embedding server communication, None without a server
+
+        Returns:
+            The best top_k in the form search() returns, or all of them when there are fewer;
+            None if the backend cannot do this or expects search() to be cheaper
+        """
+        return None
 
     @abstractmethod
     def compute_query_embedding(

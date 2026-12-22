@@ -199,6 +199,31 @@ class IVFSearcher(BaseSearcher):
         string_labels = [[map_label(int(lab)) for lab in row] for row in label_rows]
         return {"labels": string_labels, "distances": distances}
 
+    def search_among(
+        self,
+        query: np.ndarray,
+        passage_ids: set[str],
+        top_k: int,
+        complexity: int = 64,
+        zmq_port: Optional[int] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Score every given passage. The vectors are stored, so this is cheap for any number."""
+        _check_faiss()
+        query = query.astype(np.float32)
+        if self.distance_metric == "cosine":
+            query = _normalize_l2(query)
+        labels = [label for label, pid in self._id_to_passage.items() if pid in passage_ids]
+        params = faiss.SearchParametersIVF(
+            sel=faiss.IDSelectorBatch(np.array(labels, dtype=np.int64)),
+            nprobe=faiss.extract_index_ivf(self._index).nlist,
+        )
+        distances, label_rows = self._index.search(query, top_k, params=params)
+        found = label_rows[0] >= 0
+        return {
+            "labels": [[self._id_to_passage[int(label)] for label in label_rows[0][found]]],
+            "distances": distances[:, found],
+        }
+
     def compute_query_embedding(
         self,
         query: str,

@@ -47,6 +47,13 @@ class MetadataFilterEngine:
             "is_true": self._is_true,
             "is_false": self._is_false,
         }
+        self._warned: set[str] = set()
+
+    def warn_once(self, message: str) -> None:
+        """Warn about a faulty filter or passage once, not again for every passage or search."""
+        if message not in self._warned:
+            self._warned.add(message)
+            logger.warning(message)
 
     def apply_filters(
         self, search_results: list[dict[str, Any]], metadata_filters: Optional[MetadataFilters]
@@ -125,13 +132,13 @@ class MetadataFilterEngine:
         # has no .items() and used to crash the search with AttributeError.
         # Treat it as "does not match", like an unknown operator below.
         if not isinstance(filter_spec, dict):
-            logger.warning(f"Invalid filter spec for field '{field_name}': {filter_spec!r}")
+            self.warn_once(f"Invalid filter spec for field '{field_name}': {filter_spec!r}")
             return False
 
         # Evaluate each operator in the filter spec
         for operator, expected_value in filter_spec.items():
             if operator not in self.operators:
-                logger.warning(f"Unsupported operator: {operator}")
+                self.warn_once(f"Unsupported operator: {operator}")
                 return False
 
             try:
@@ -142,7 +149,7 @@ class MetadataFilterEngine:
                     )
                     return False
             except Exception as e:
-                logger.warning(
+                self.warn_once(
                     f"Error evaluating filter {field_name} {operator} {expected_value}: {e}"
                 )
                 return False
