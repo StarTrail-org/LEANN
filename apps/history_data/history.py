@@ -197,3 +197,127 @@ class ChromeHistoryReader(BaseReader):
 
         except Exception as e:
             print(f"Error exporting Chrome history: {e}")
+
+class FirefoxHistoryReader(BaseReader):
+    """
+    Firefox browser history reader.
+
+    Reads browsing history from Firefox's places.sqlite database.
+    Supports Windows, macOS, and Linux profiles.
+    """
+
+    @staticmethod
+    def find_firefox_profiles() -> list[Path]:
+        """Find Firefox profiles containing a places.sqlite database."""
+
+        if os.name == "nt":
+            base_path = Path(
+                os.environ.get("APPDATA", "")
+            ) / "Mozilla" / "Firefox" / "Profiles"
+        elif os.uname().sysname == "Darwin":
+            base_path = Path.home() / "Library/Application Support/Firefox/Profiles"
+        else:
+            base_path = Path.home() / ".mozilla/firefox"
+
+        if not base_path.is_dir():
+            return []
+
+        return [
+            profile
+            for profile in base_path.iterdir()
+            if profile.is_dir() and (profile / "places.sqlite").is_file()
+        ]
+
+    def load_data(
+        self,
+        firefox_profile_path: str | None = None,
+        max_count: int = 1000,
+    ) -> list[Document]:
+        """Load Firefox history from a profile's places.sqlite database."""
+
+        docs: list[Document] = []
+
+        if firefox_profile_path is None:
+            profiles = self.find_firefox_profiles()
+            if not profiles:
+                print("Firefox profiles not found.")
+                return docs
+        else:
+            profiles = [Path(firefox_profile_path).expanduser()]
+
+        for profile in profiles:
+            db_path = profile / "places.sqlite"
+
+            if not db_path.is_file():
+                print(f"Firefox history database not found: {db_path}")
+                continue
+
+            conn = None
+
+            try:
+                # Read a consistent snapshot without modifying the live database.
+                source_uri = f"{db_path.resolve().as_uri()}?mode=ro"
+                source_conn = sqlite3.connect(source_uri, uri=True)
+
+                try:
+                    conn = sqlite3.connect(":memory:")
+                    source_conn.backup(conn)
+                finally:
+                    source_conn.close()
+
+                query = """
+                SELECT
+                    datetime(v.visit_date / 1000000, 'unixepoch', 'localtime'),
+                    p.url,
+                    p.title,
+                    p.visit_count
+                FROM moz_historyvisits AS v
+                JOIN moz_places AS p ON p.id = v.place_id
+                ORDER BY v.visit_date DESC
+                """
+
+                cursor = conn.cursor()
+                cursor.execute(query)
+
+                for last_visit, url, title, visit_count in cursor:
+                    if 0 < max_count <= len(docs):
+                        break
+
+                    if not url:
+                        continue
+
+                    title = title or url
+
+                    doc_content = f"""
+[Title]: {title}
+[URL]: {url}
+[Last Visited]: {last_visit}
+[Visits]: {visit_count}
+"""
+
+                    docs.append(
+                        Document(
+                            text=doc_content,
+                            metadata={
+                                "title": title[:150],
+                                "url": url,
+                                "domain": urlparse(url).netloc,
+                                "last_visited": str(last_visit),
+                                "visit_count": int(visit_count or 0),
+                            },
+                        )
+                    )
+
+                print(f"Loaded Firefox history from: {profile}")
+
+            except (sqlite3.Error, OSError, ValueError) as e:
+                print(f"Error reading Firefox history from {db_path}: {e}")
+
+            finally:
+                if conn is not None:
+                    conn.close()
+
+            if 0 < max_count <= len(docs):
+                break
+
+        return docs

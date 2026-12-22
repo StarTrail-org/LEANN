@@ -1026,7 +1026,7 @@ Examples:
             "browser",
             nargs="?",
             default="chrome",
-            choices=["chrome", "brave"],
+            choices=["chrome", "brave", "firefox"],
             help="Browser to index (default: chrome)",
         )
 
@@ -3917,17 +3917,30 @@ Examples:
         print(f"Index '{index_name}' built at {index_path}")
 
     async def index_browser(self, args):
-        """Index browser history (Chrome or Brave)."""
-        from apps.history_data.history import ChromeHistoryReader
-
+        """Index browser history (Chrome, Brave, or Firefox)."""
         browser = getattr(args, "browser", "chrome")
-        profile_paths = {
-            "chrome": "~/Library/Application Support/Google/Chrome/Default",
-            "brave": "~/Library/Application Support/BraveSoftware/Brave-Browser/Default",
-        }
-        profile = os.path.expanduser(profile_paths.get(browser, profile_paths["chrome"]))
-        reader = ChromeHistoryReader()
-        docs = reader.load_data(chrome_profile_path=profile, max_count=args.max_count)
+
+        if browser == "firefox":
+            from apps.history_data.history import FirefoxHistoryReader
+
+            reader = FirefoxHistoryReader()
+            docs = reader.load_data(max_count=args.max_count)
+
+        else:
+            from apps.history_data.history import ChromeHistoryReader
+
+            profile_paths = {
+                "chrome": "~/Library/Application Support/Google/Chrome/Default",
+                "brave": "~/Library/Application Support/BraveSoftware/Brave-Browser/Default",
+            }
+
+            profile = os.path.expanduser(profile_paths[browser])
+            reader = ChromeHistoryReader()
+            docs = reader.load_data(
+                chrome_profile_path=profile,
+                max_count=args.max_count,
+            )
+
         print(f"Loaded {len(docs)} {browser} history entries")
         await self._build_index_from_documents(args, docs)
 
