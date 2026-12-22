@@ -1,8 +1,8 @@
 """Regression test for #386: HNSW full-rebuild fallback wiped the corpus.
 
-When HNSW can't apply an incremental update (any modified/removed file), `leann
-build` falls back to a full rebuild. The fallback must reload the *entire*
-corpus via `load_documents(docs_paths, ...)` — not reuse the partial
+When `leann build` can't apply an incremental update (here: the index was built
+with another embedding model), it falls back to a full rebuild. The fallback must
+reload the *entire* corpus via `load_documents(docs_paths, ...)` — not reuse the partial
 `all_texts` from the incremental path, which only contains the changed files.
 Reusing the partial list silently drops every untouched file from the index.
 """
@@ -49,7 +49,7 @@ def test_hnsw_modify_triggers_full_rebuild_that_reloads_untouched_files(tmp_path
     with open(index_dir / "documents.leann.passages.idx", "wb") as f:
         pickle.dump({"keep": 0}, f)
 
-    # Simulate the modification that forces HNSW off the add-only path.
+    # A modification, applied with a model other than the index's: a full rebuild.
     change_file.write_text("modified content", encoding="utf-8")
 
     class FakeSynchronizer:

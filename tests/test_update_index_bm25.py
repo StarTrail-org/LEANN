@@ -11,12 +11,10 @@ As in ``test_update_index_auto_passage_ids.py``, the IVF case stubs ``add_vector
 """
 
 import hashlib
-import sys
 
 import leann.api as api
 import leann_backend_ivf
 import numpy as np
-import pytest
 from leann.api import LeannBuilder, LeannSearcher
 
 
@@ -42,11 +40,6 @@ def _keyword_hits(index, query: str) -> list[str]:
         searcher.cleanup()
 
 
-@pytest.mark.skipif(
-    sys.platform == "darwin",
-    reason="On macOS runners the native ``index.add()`` call that ``update_index()`` makes "
-    "aborts inside the FAISS bindings, taking the whole pytest session with it.",
-)
 def test_keyword_search_finds_a_passage_appended_to_an_hnsw_index(tmp_path, monkeypatch):
     index = tmp_path / "docs.leann"
     monkeypatch.setattr(api, "compute_embeddings", _embed)

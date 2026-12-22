@@ -18,7 +18,7 @@ import numpy as np
 import zmq
 from leann.embedding_server_endpoint import bind_zmq_embedding_socket
 
-from .hnsw_backend import normalize_l2
+from .hnsw_backend import load_side_state, normalize_l2
 
 # Set up logging based on environment variable
 LOG_LEVEL = os.getenv("LEANN_LOG_LEVEL", "WARNING").upper()
@@ -205,6 +205,13 @@ def create_hnsw_embedding_server(
             pass
         return str(nid)
 
+    # A removed passage keeps its graph label until the graph is rebuilt, and its text is
+    # gone; the update stored the vector the label stood for.
+    side_state = load_side_state(
+        passages_file[: -len(".meta.json")], embedding_dim, meta.get("side_state")
+    )
+    dead_rows = {label: row for row, label in enumerate(side_state.dead_labels.tolist())}
+
     def _compute_passage_embeddings(texts: list[str]) -> np.ndarray:
         embeddings = compute_embeddings(
             texts,
@@ -218,29 +225,33 @@ def create_hnsw_embedding_server(
             embeddings = normalize_l2(embeddings)
         return embeddings
 
-    # A search and the insertions of one update_index() ask for the same passages again and
-    # again. Labels can be the keys: this process reads id_map and the passage offsets once,
-    # and the manager starts a new server when the passage files change. It sees a change by
-    # file size and mtime_ns only: a file rewritten in place with both unchanged keeps this
-    # server, and a cached label then returns the vector of the earlier text.
+    # The searches one server answers ask for many of the same passages again and again.
+    # Labels can be the keys: this process reads id_map and the passage offsets once, and the
+    # manager starts a new server when the passage files change. It sees a change by file size and
+    # mtime_ns only: a file rewritten in place with both unchanged keeps this server, and a cached
+    # label then returns the vector of the earlier text.
     passage_cache = PassageEmbeddingCache(EMBEDDING_CACHE_MB * 1024 * 1024)
 
     def _passage_embeddings(node_ids: list[Any]) -> tuple[list[int], np.ndarray]:
-        """Return the positions in node_ids that name a passage with text, and their embeddings.
+        """Return the positions in node_ids that name a passage with text or a removed passage,
+        and their embeddings.
 
-        Only labels missing from the cache are embedded, each once, in one call. A label with
-        no passage or empty text is left out and looked up again next time. A vector with NaN
-        or Inf is returned but not kept, so a faulty embedding affects only the request that
-        computed it.
+        A removed passage gets the vector its update stored. Only labels missing from the cache
+        are embedded, each once, in one call. A label with no passage or empty text is left out
+        and looked up again next time. A vector with NaN or Inf is returned but not kept, so a
+        faulty embedding affects only the request that computed it.
         """
         found_indices: list[int] = []
         vectors: dict[Any, np.ndarray] = {}
         texts: dict[Any, str] = {}
+        stored = 0
         for idx, nid in enumerate(node_ids):
             try:
                 if nid not in vectors and nid not in texts:
-                    cached = passage_cache.get(nid)
-                    if cached is not None:
+                    if nid in dead_rows:
+                        vectors[nid] = side_state.dead_vectors[dead_rows[nid]]
+                        stored += 1
+                    elif (cached := passage_cache.get(nid)) is not None:
                         vectors[nid] = cached
                     else:
                         passage_id = _map_node_id(nid)
@@ -263,8 +274,9 @@ def create_hnsw_embedding_server(
                 if np.isfinite(row).all():
                     passage_cache.put(nid, vectors[nid])
         logger.info(
-            f"Computed embeddings for {len(texts)} texts; {len(vectors) - len(texts)} from the "
-            f"cache, which holds {len(passage_cache)} ({passage_cache.nbytes} bytes)"
+            f"Computed embeddings for {len(texts)} texts; {stored} stored for removed passages; "
+            f"{len(vectors) - len(texts) - stored} from the cache, which holds "
+            f"{len(passage_cache)} ({passage_cache.nbytes} bytes)"
         )
         if not found_indices:
             return found_indices, np.empty((0, embedding_dim), dtype=np.float32)

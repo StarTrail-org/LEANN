@@ -1200,6 +1200,7 @@ Options:
   --graph-degree N             Graph degree (default: backend's own; HNSW M=32, DiskANN 32)
   --complexity N               Build complexity (default: backend's own; HNSW efConstruction=200, DiskANN 64)
   --num-threads N              Build threads (default: backend's own; HNSW all cores on Linux, DiskANN 8)
+  --rebuild-share R            HNSW: a later build or `leann watch` rebuilds the graph once removed and added passages exceed this share of its nodes (default: 0.05)
   --force                      Force rebuild existing index
   --compact / --no-compact     Use compact storage (default: true). Must be `no-compact` for `no-recompute` build.
   --recompute / --no-recompute Enable recomputation (default: true)

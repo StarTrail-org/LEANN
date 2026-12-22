@@ -155,6 +155,7 @@ def test_incremental_builder_uses_existing_index_backend(tmp_path):
         num_threads=None,
         compact=False,
         recompute=True,
+        rebuild_share=None,
     )
     builder = cli._make_incremental_builder(args)
     assert builder.backend_name == "ivf"
