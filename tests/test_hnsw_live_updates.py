@@ -702,6 +702,47 @@ def test_an_update_stopped_after_each_step(tmp_path, embedded, monkeypatch, cras
     _assert_exact(_search(index), new, "mips")
 
 
+@pytest.mark.parametrize(
+    ("scenario", "error", "message"),
+    [
+        ("provider fails", TimeoutError, "provider timed out"),
+        ("other dimension", ValueError, "Dimension mismatch"),
+        ("vector missing", ValueError, "2 vectors for 3 passages"),
+        ("removed passage's vector missing", ValueError, "1 vectors for 2 passages"),
+        ("live ID", ValueError, "'p5' already exists"),
+        ("ID used twice", ValueError, "'p2' is used by multiple"),
+    ],
+)
+def test_a_failed_update_leaves_the_index_as_it_was(
+    tmp_path, embedded, monkeypatch, scenario, error, message
+):
+    """The removals wait for the new passages, as they do for IVF (#579)."""
+    index = tmp_path / "docs.leann"
+    _build(index, _corpus(30, seed=27), "pruned", "mips")
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    embed = api.compute_embeddings
+
+    def compute_embeddings(texts, *args, **kwargs):
+        vectors = embed(texts, *args, **kwargs)
+        if scenario == "provider fails":
+            raise TimeoutError("provider timed out")
+        if scenario == "other dimension":
+            return np.ones((len(texts), DIM + 1), dtype=np.float32)
+        # The new passages are embedded first, then the removed ones.
+        short = {"vector missing": 1, "removed passage's vector missing": 2}.get(scenario)
+        return vectors[:-1] if short == len(embedded) else vectors
+
+    monkeypatch.setattr(api, "compute_embeddings", compute_embeddings)
+    ids = {"live ID": ["p2", "p5"], "ID used twice": ["p2", "p2"]}.get(scenario, ["p2", "a", "b"])
+    builder = _builder("pruned", "mips")
+    for n, passage_id in enumerate(ids):
+        builder.add_text(_text([0.1 * n, 0.9, -0.3, 0.4]), metadata={"id": passage_id})
+    embedded.clear()
+    with pytest.raises(error, match=message):
+        builder.update_index(str(index), remove_passage_ids=["p2", "p3"])
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+
+
 def test_server_answers_removed_nodes_from_their_stored_vectors(tmp_path, embedded):
     from leann.embedding_server_manager import EmbeddingServerManager
     from leann.searcher_base import ReusableZMQConnection

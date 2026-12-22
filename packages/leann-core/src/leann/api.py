@@ -1329,11 +1329,7 @@ class LeannBuilder:
 
         # IVF: add_vectors then append passages/offset (no ZMQ/server)
         if backend_name == "ivf":
-            if removed_ids and embeddings.shape[0] != len(valid_chunks):
-                raise ValueError(
-                    "The embedding provider must return one vector per replacement passage."
-                )
-            # Keep old passages until the replacement embeddings have been validated.
+            # Keep old passages until _embed_for_update() has validated the replacement embeddings.
             remove_old_ivf_passages()
             for i, chunk in enumerate(valid_chunks):
                 pid = chunk.get("id") or chunk.get("metadata", {}).get("id")
@@ -1403,6 +1399,11 @@ class LeannBuilder:
             provider_options=self.embedding_options,
         )
 
+        if len(embeddings) != len(texts):
+            raise ValueError(
+                f"The embedding provider returned {len(embeddings)} vectors for {len(texts)} "
+                "passages; an update needs one for each."
+            )
         embedding_dim = embeddings.shape[1]
         if expected_dim is not None and expected_dim != embedding_dim:
             raise ValueError(
