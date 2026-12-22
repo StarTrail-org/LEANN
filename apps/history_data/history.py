@@ -198,6 +198,7 @@ class ChromeHistoryReader(BaseReader):
         except Exception as e:
             print(f"Error exporting Chrome history: {e}")
 
+
 class FirefoxHistoryReader(BaseReader):
     """
     Firefox browser history reader.
@@ -211,9 +212,7 @@ class FirefoxHistoryReader(BaseReader):
         """Find Firefox profiles containing a places.sqlite database."""
 
         if os.name == "nt":
-            base_path = Path(
-                os.environ.get("APPDATA", "")
-            ) / "Mozilla" / "Firefox" / "Profiles"
+            base_path = Path(os.environ.get("APPDATA", "")) / "Mozilla" / "Firefox" / "Profiles"
         elif os.uname().sysname == "Darwin":
             base_path = Path.home() / "Library/Application Support/Firefox/Profiles"
         else:
