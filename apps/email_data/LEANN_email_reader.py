@@ -61,7 +61,42 @@ class EmlxReader(BaseReader):
             return rest
         return rest[:length]
 
+    @staticmethod
+    def _header_text(msg: email.message.EmailMessage, name: str, default: str) -> str:
+        """Header text, or the raw value when policy.default cannot parse it.
+
+        Address headers such as ``From: a@[`` or a display-name that decodes
+        to a newline make ``msg.get`` raise. compat32 still indexed those
+        messages; keeping the raw line is better than dropping the mail.
+        """
+        try:
+            value = msg.get(name)
+        except Exception:
+            value = None
+            wanted = name.lower()
+            try:
+                for key, raw in msg.raw_items():
+                    if key.lower() == wanted and raw:
+                        value = raw.strip()
+                        break
+            except Exception:
+                value = None
+            if not value:
+                return default
+            return str(value)
+        if value is None:
+            return default
+        return str(value)
+
     def _payload_to_text(self, payload: object, charset: str | None = None) -> str:
+        """Decode one body part.
+
+        Try the declared charset strictly, then strict UTF-8, then that
+        charset with replacement characters. Mail often labels gb2312 text
+        that contains gbk-only bytes; falling back to UTF-8 with
+        ``errors="ignore"`` drops the CJK text. With no charset, or one
+        Python does not know, decode as UTF-8 and drop only the bad bytes.
+        """
         if isinstance(payload, str):
             return payload
         if not isinstance(payload, bytes):
@@ -69,7 +104,12 @@ class EmlxReader(BaseReader):
         if charset:
             try:
                 return payload.decode(charset)
-            except (UnicodeDecodeError, LookupError):
+            except UnicodeDecodeError:
+                try:
+                    return payload.decode("utf-8")
+                except UnicodeDecodeError:
+                    return payload.decode(charset, errors="replace")
+            except LookupError:
                 pass
         return payload.decode("utf-8", errors="ignore")
 
@@ -118,11 +158,12 @@ class EmlxReader(BaseReader):
                                 self._emlx_message_bytes(raw), policy=policy.default
                             )
 
-                            # Extract email metadata
-                            subject = msg.get("Subject", "No Subject")
-                            from_addr = msg.get("From", "Unknown")
-                            to_addr = msg.get("To", "Unknown")
-                            date = msg.get("Date", "Unknown")
+                            # Extract email metadata. A bad address header must not
+                            # discard the message: main indexed those mails.
+                            subject = self._header_text(msg, "Subject", "No Subject")
+                            from_addr = self._header_text(msg, "From", "Unknown")
+                            to_addr = self._header_text(msg, "To", "Unknown")
+                            date = self._header_text(msg, "Date", "Unknown")
 
                             # Extract email body
                             body = ""

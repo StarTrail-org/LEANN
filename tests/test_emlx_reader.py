@@ -81,3 +81,50 @@ def test_emlx_reader_decodes_each_part_charset_and_skips_html_unless_asked(tmp_p
     with_html = EmlxReader(include_html=True).load_data(str(tmp_path))
     assert "HTML_ONLY_MARKER" in with_html[0].text
     assert "会议纪要:下周讨论预算。" in with_html[0].text
+
+
+def test_emlx_reader_keeps_mail_when_address_header_cannot_be_parsed(tmp_path):
+    # policy.default raises on these From values; compat32 indexed the mail.
+    body = b"presupuesto del trimestre\n"
+    headers = {
+        "newline.emlx": b"From: =?utf-8?q?a=0Ab?= <a@x.com>\n",
+        "domain.emlx": b"From: a@[\n",
+    }
+    for name, from_header in headers.items():
+        message = (
+            from_header
+            + b"To: team@example.com\n"
+            + b"Subject: Informe\n"
+            + b"Date: Mon, 01 Jan 2024 10:00:00 +0000\n"
+            + b"Content-Type: text/plain; charset=utf-8\n"
+            + b"\n"
+            + body
+        )
+        _write_emlx(tmp_path / name, message)
+
+    docs = EmlxReader().load_data(str(tmp_path))
+
+    assert len(docs) == 2
+    assert all("presupuesto del trimestre" in doc.text for doc in docs)
+
+
+def test_emlx_reader_keeps_cjk_when_gb2312_body_contains_gbk_bytes(tmp_path):
+    # 镕 is gbk but not gb2312. One bad character must not wipe the part.
+    # \uff0c is the fullwidth comma. Written as an escape so ruff RUF001
+    # does not treat it as an ambiguous ASCII comma; the bytes are the same.
+    body = "请朱镕基参加会议\uff0c讨论预算".encode("gbk")
+    message = (
+        b"From: li@example.com\n"
+        b"To: team@example.com\n"
+        b"Subject: Informe\n"
+        b"Date: Mon, 01 Jan 2024 10:00:00 +0000\n"
+        b"Content-Type: text/plain; charset=gb2312\n"
+        b"Content-Transfer-Encoding: 8bit\n"
+        b"\n" + body
+    )
+    _write_emlx(tmp_path / "3.emlx", message)
+
+    docs = EmlxReader().load_data(str(tmp_path))
+
+    assert len(docs) == 1
+    assert "参加会议" in docs[0].text
