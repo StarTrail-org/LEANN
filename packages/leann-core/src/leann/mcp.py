@@ -232,10 +232,14 @@ def handle_build(request_id, args):
     # updates use the same ones (avoids mismatch with the defaults: the CLI cannot add to
     # an index built with another backend).
     backend = args.get("backend_name")
-    if index_name:
+    # The CLI names an index after its working directory when no name is given.
+    existing_name = index_name or _working_dir().resolve().name
+    if existing_name:
         import json as _json
 
-        meta_path = _working_dir() / ".leann" / "indexes" / index_name / "documents.leann.meta.json"
+        meta_path = (
+            _working_dir() / ".leann" / "indexes" / existing_name / "documents.leann.meta.json"
+        )
         if meta_path.exists():
             try:
                 with open(meta_path, encoding="utf-8") as f:
