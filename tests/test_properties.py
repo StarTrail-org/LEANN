@@ -413,6 +413,7 @@ def _incremental_args(index_name: str, backend_name: str) -> SimpleNamespace:
         num_threads=None,
         compact=False,
         recompute=True,
+        rebuild_share=None,
     )
 
 

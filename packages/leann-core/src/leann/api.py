@@ -5,6 +5,7 @@ with the correct, original embedding logic from the user's reference code.
 
 import json
 import logging
+import math
 import os
 import pickle
 import re
@@ -13,6 +14,7 @@ import time
 import warnings
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from numbers import Real
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
@@ -78,6 +80,10 @@ def _load_embeddings_pickle(path: str) -> tuple[Any, np.ndarray]:
 # "sequential" when the key is absent. See #329 for the rollout plan.
 PASSAGE_ID_SCHEME_SEQUENTIAL = "sequential"
 PASSAGE_ID_SCHEME_CONTENT_HASH = "content-hash"
+
+# The share of an HNSW graph's nodes that removed and added passages must pass before an update
+# rebuilds the graph: the example threshold of the LEANN paper's soft deletion (appendix B.3).
+HNSW_REBUILD_SHARE = 0.05
 
 # Hybrid search fuses the best _HYBRID_POOL passages of each list: never fewer than top_k, and
 # never more than the search's complexity (the candidate list the vector search keeps) or the
@@ -524,6 +530,31 @@ class Fts5BM25Index(BM25Index):
                 self._conn = None
 
 
+def _check_rebuild_share(value: Any, name: str = "rebuild_share") -> float:
+    """``value`` if it is a finite number, 0 or more; the metadata's JSON holds no other."""
+    if isinstance(value, Real) and not isinstance(value, bool) and 0 <= value < math.inf:
+        return float(value)
+    raise ValueError(f"{name} must be a finite number, 0 or more, not {value!r}.")
+
+
+def _hnsw_rebuild_share(requested: Optional[float], meta: dict[str, Any]) -> float:
+    """The share of a graph's nodes that decides an update: the updating builder's
+    ``rebuild_share`` (``requested``), else the one the index's metadata records, else
+    ``LEANN_HNSW_REBUILD_SHARE``, else ``HNSW_REBUILD_SHARE``."""
+    recorded = meta.get("backend_kwargs", {}).get("rebuild_share")
+    for share in (requested, recorded):
+        if share is not None:
+            return _check_rebuild_share(share)
+    variable = os.getenv("LEANN_HNSW_REBUILD_SHARE")
+    if not variable:
+        return HNSW_REBUILD_SHARE
+    try:
+        share = float(variable)
+    except ValueError:
+        share = variable
+    return _check_rebuild_share(share, "LEANN_HNSW_REBUILD_SHARE")
+
+
 def _hnsw_build_kwargs(meta: dict[str, Any], is_pruned: bool) -> dict[str, Any]:
     """HNSWBuilder options of an existing index, so that a rebuilt graph keeps its form."""
     backend_kwargs = meta.get("backend_kwargs", {})
@@ -616,6 +647,12 @@ class LeannBuilder:
             )
         self.passage_id_scheme = passage_id_scheme
         self.backend_name = backend_name
+        if backend_kwargs.get("rebuild_share") is None:
+            backend_kwargs.pop("rebuild_share", None)
+        elif backend_name == "hnsw":
+            backend_kwargs["rebuild_share"] = _check_rebuild_share(backend_kwargs["rebuild_share"])
+        else:
+            raise ValueError(f"rebuild_share applies to the hnsw backend only, not {backend_name}.")
         # Normalize incompatible combinations early (for consistent metadata)
         if backend_name == "hnsw":
             is_recompute = backend_kwargs.get("is_recompute", True)
@@ -1151,8 +1188,9 @@ class LeannBuilder:
         graph as built: a removed passage stays in the graph as a node that searches route through
         but never return, and a new passage is kept beside the graph and scored exactly at search
         time (the paper's soft deletion and delayed insertion). When removed and new passages
-        together pass ``LEANN_HNSW_REBUILD_SHARE`` (default 0.05) of the graph's nodes, the update
-        rebuilds the graph from the passage store.
+        together pass a share of the graph's nodes, the update rebuilds the graph from the passage
+        store. That share is this builder's ``rebuild_share``, which the index then keeps for later
+        updates; else the one the index keeps; else 0.05, or ``LEANN_HNSW_REBUILD_SHARE`` if set.
 
         A new passage whose ID is already in the index, or repeated among the new passages, raises
         ``ValueError``. IVF applies the requested removals even then; HNSW leaves the index as it
@@ -1475,7 +1513,8 @@ class LeannBuilder:
         distance_metric: str,
     ) -> None:
         """Apply an update beside the graph, and rebuild the graph when the update makes the
-        removed and buffered passages pass ``LEANN_HNSW_REBUILD_SHARE`` of its nodes.
+        removed and buffered passages pass the share of its nodes that ``_hnsw_rebuild_share()``
+        resolves. The metadata then records this builder's ``rebuild_share``, if it has one.
 
         Writes, in order: the new passages, the new side state beside the old one, the metadata
         that records it (the commit), the side state under its name, BM25, the offsets of the
@@ -1496,6 +1535,8 @@ class LeannBuilder:
             swap_in_graph,
         )
 
+        requested_share = self.backend_kwargs.get("rebuild_share")
+        rebuild_share = _hnsw_rebuild_share(requested_share, meta)
         passages_file = path.with_name(f"{path.name}.passages.jsonl")
         offset_file = path.with_name(f"{path.name}.passages.idx")
 
@@ -1543,7 +1584,6 @@ class LeannBuilder:
 
         # Rebuild first, so that a failed build changes nothing; swap the graph in last.
         staging_dir = None
-        rebuild_share = float(os.getenv("LEANN_HNSW_REBUILD_SHARE", "0.05"))
         side_count = len(side.dead_labels) + len(side.buffer_ids)
         if (live_labels or buffer) and side_count > rebuild_share * graph.index.ntotal:
             graph_labels = sorted(label for labels in live_labels.values() for label in labels)
@@ -1572,6 +1612,8 @@ class LeannBuilder:
         if side.dead_labels.size or side.buffer_ids.size or meta.get("side_state"):
             meta["side_state"] = stage_side_state(path, side, graph.index.ntotal)
         meta["total_passages"] = len(offset_map) - len(dropped)
+        if requested_share is not None:
+            meta.setdefault("backend_kwargs", {})["rebuild_share"] = requested_share
         self._write_meta(path, meta)
         publish_side_state(path)
         self._update_bm25(meta, path.parent, remove_passage_ids, valid_chunks)

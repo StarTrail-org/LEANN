@@ -2,10 +2,10 @@
 
 ``LeannBuilder.update_index()`` keeps a removed passage in the graph as a node that searches route
 through but never return, with the vector it stood for, and keeps an added passage beside the
-graph, scored exactly at search time (the paper's soft deletion and delayed insertion). Past
-``LEANN_HNSW_REBUILD_SHARE`` of the graph's nodes it rebuilds the graph from the passage store.
-After any update a search must return what an exact search over the live passages returns: these
-graphs hold at most 60 nodes and are searched with efSearch 64, so a search visits every node it
+graph, scored exactly at search time (the paper's soft deletion and delayed insertion). Past the
+index's ``rebuild_share`` of the graph's nodes it rebuilds the graph from the passage store.
+After any update a search must return what an exact search over the live passages returns: the
+graphs searched here hold at most 60 nodes, and efSearch is 64, so a search visits every node it
 can reach.
 
 Every passage text spells its own embedding (``tests/support/vector_text_hnsw_server.py``), so no
@@ -35,7 +35,8 @@ FORMS = {
     "compact": {"is_compact": True, "is_recompute": True},
     "stored": {"is_compact": False, "is_recompute": False},
 }
-NEVER = "1000"  # LEANN_HNSW_REBUILD_SHARE that no update reaches
+SHARE_VARIABLE = "LEANN_HNSW_REBUILD_SHARE"  # the share for indexes that record none
+NEVER = "1000"  # a share that no update reaches
 
 
 def _vector(text: str) -> list[float]:
@@ -84,7 +85,7 @@ def embedded(monkeypatch):
         "EmbeddingServerManager",
         lambda backend_module_name: EmbeddingServerManager("vector_text_hnsw_server"),
     )
-    monkeypatch.setenv("LEANN_HNSW_REBUILD_SHARE", NEVER)
+    monkeypatch.setenv(SHARE_VARIABLE, NEVER)
     return calls
 
 
@@ -284,11 +285,10 @@ def test_entry_point_and_every_neighbour_removed(tmp_path, embedded, form):
 
 
 @pytest.mark.parametrize("form", list(FORMS))
-def test_rebuild_at_the_threshold_matches_a_fresh_build(tmp_path, embedded, monkeypatch, form):
-    monkeypatch.setenv("LEANN_HNSW_REBUILD_SHARE", "0.1")
+def test_rebuild_at_the_threshold_matches_a_fresh_build(tmp_path, embedded, form):
     index = tmp_path / "docs.leann"
     live = _corpus(60, seed=4)
-    _build(index, live, form, "cosine")
+    _build(index, live, form, "cosine", rebuild_share=0.1)
 
     # 3 of 60 nodes (5 %) stay beside the graph.
     live["a0"] = _text([1, 0.2, 0, 0])
@@ -331,13 +331,10 @@ def test_rebuild_at_the_threshold_matches_a_fresh_build(tmp_path, embedded, monk
     _assert_exact(rebuilt, live, "cosine")
 
 
-def test_the_threshold_is_a_share_of_graph_labels_that_must_be_passed(
-    tmp_path, embedded, monkeypatch
-):
-    monkeypatch.setenv("LEANN_HNSW_REBUILD_SHARE", "0.1")
+def test_the_threshold_is_a_share_of_graph_labels_that_must_be_passed(tmp_path, embedded):
     index = tmp_path / "docs.leann"
     live = _corpus(60, seed=16)
-    _build(index, live, "pruned", "mips")
+    _build(index, live, "pruned", "mips", rebuild_share=0.1)
 
     # 3 removed and 3 added are 6 of the graph's 60 labels (dead ones included): 10 % is not
     # past the threshold, though it is 6 of the 57 live passages left in the graph.
@@ -354,6 +351,135 @@ def test_the_threshold_is_a_share_of_graph_labels_that_must_be_passed(
     live.update(added)
     assert _stored_passages(index) == live
     _assert_exact(_search(index), live, "mips")
+
+
+def _recorded_share(index: Path):
+    meta = json.loads(Path(f"{index}.meta.json").read_text(encoding="utf-8"))
+    return meta["backend_kwargs"].get("rebuild_share", "none recorded")
+
+
+@pytest.mark.parametrize("variable", ["0", NEVER])
+def test_indexes_in_one_process_keep_their_own_shares(tmp_path, embedded, monkeypatch, variable):
+    monkeypatch.setenv(SHARE_VARIABLE, variable)
+    low, high = tmp_path / "low" / "docs.leann", tmp_path / "high" / "docs.leann"
+    _build(low, _corpus(20, seed=28), "pruned", "mips", rebuild_share=0.1)
+    _build(high, _corpus(20, seed=28), "pruned", "mips", rebuild_share=0.5)
+
+    # The updating builders get no share. 2 of 20 nodes are 0.1 and do not pass it; 3 do.
+    for index in (low, high):
+        _update(index, "pruned", "mips", remove=["p1", "p2"])
+        assert _side_counts(index) == (2, 0)
+        _update(index, "pruned", "mips", remove=["p3"])
+    assert (_side_counts(low), _side_counts(high)) == ((0, 0), (3, 0))
+    assert (_recorded_share(low), _recorded_share(high)) == (0.1, 0.5)
+
+
+def test_a_share_given_to_an_update_replaces_the_recorded_one(tmp_path, embedded):
+    index = tmp_path / "docs.leann"
+    _build(index, _corpus(20, seed=29), "pruned", "mips", rebuild_share=0.1)
+
+    def backend_kwargs():
+        return json.loads(Path(f"{index}.meta.json").read_text(encoding="utf-8"))["backend_kwargs"]
+
+    built = backend_kwargs()
+    # It decides this update (0.1 would rebuild for 3 of 20) and, once recorded, the next.
+    _update(index, "pruned", "mips", remove=["p1", "p2", "p3"], rebuild_share=0.5)
+    assert _side_counts(index) == (3, 0)
+    assert backend_kwargs() == built | {"rebuild_share": 0.5}
+    _update(index, "pruned", "mips", remove=["p4"])
+    assert _side_counts(index) == (4, 0)
+
+    # 5 of 20 pass 0.2. The new share outlives the graph it was given for.
+    _update(index, "pruned", "mips", remove=["p5"], rebuild_share=0.2)
+    assert _side_counts(index) == (0, 0)
+    assert backend_kwargs() == built | {"rebuild_share": 0.2}
+    _update(index, "pruned", "mips", remove=["p6", "p7", "p8"])
+    assert _side_counts(index) == (3, 0)  # 3 of 15 are 0.2
+    _update(index, "pruned", "mips", remove=["p9"])
+    assert _side_counts(index) == (0, 0)
+    assert backend_kwargs() == built | {"rebuild_share": 0.2}
+
+
+def test_the_write_that_commits_an_update_records_its_share(tmp_path, embedded):
+    index = tmp_path / "docs.leann"
+    _build(index, _corpus(20, seed=30), "pruned", "mips", rebuild_share=0.1)
+
+    def recorded_after_a_stop(owner, name):
+        real = getattr(owner, name)
+
+        def stop(*args):
+            real(*args)
+            raise RuntimeError(f"stopped after {name}")
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(owner, name, staticmethod(stop) if owner is LeannBuilder else stop)
+            with pytest.raises(RuntimeError, match="stopped after"):
+                _update(index, "pruned", "mips", remove=["p1"], rebuild_share=0.5)
+        return _recorded_share(index)
+
+    # An update that repairs an interrupted rebuild writes the metadata for the repair as well.
+    _marker(index).touch()
+    with pytest.raises(ValueError, match="already exists"):
+        _update(index, "pruned", "mips", add={"p2": _text([1, 0, 0, 0])}, rebuild_share=0.5)
+    assert not _marker(index).exists()
+    assert _recorded_share(index) == 0.1
+
+    assert recorded_after_a_stop(hnsw_backend, "stage_side_state") == 0.1
+    assert _side_counts(index) == (0, 0)
+    assert recorded_after_a_stop(LeannBuilder, "_write_meta") == 0.5
+    assert json.loads(Path(f"{index}.meta.json").read_text())["side_state"]["dead"] == 1
+
+
+@pytest.mark.parametrize(("variable", "passages"), [("0.1", 50), (None, 100), ("", 100)])
+def test_the_variable_is_the_default_of_indexes_that_record_no_share(
+    tmp_path, embedded, monkeypatch, variable, passages
+):
+    if variable is None:
+        monkeypatch.delenv(SHARE_VARIABLE)
+    else:
+        monkeypatch.setenv(SHARE_VARIABLE, variable)
+    index = tmp_path / "docs.leann"
+    _build(index, _corpus(passages, seed=31), "pruned", "mips", rebuild_share=None)
+    # Without the variable the default is 0.05. Both make 5 passages the most that stay.
+    _update(index, "pruned", "mips", remove=["p1", "p2", "p3", "p4", "p5"])
+    assert _side_counts(index) == (5, 0)
+    _update(index, "pruned", "mips", remove=["p6"])
+    assert _side_counts(index) == (0, 0)
+    assert _recorded_share(index) == "none recorded"
+
+
+@pytest.mark.parametrize(("share", "side"), [(0, (0, 0)), (1.5, (12, 0))])
+def test_a_share_may_be_zero_or_above_one(tmp_path, embedded, share, side):
+    index = tmp_path / "docs.leann"
+    _build(index, _corpus(20, seed=32), "pruned", "mips", rebuild_share=share)
+    _update(index, "pruned", "mips", remove=["p1"] if share == 0 else [f"p{i}" for i in range(12)])
+    assert _side_counts(index) == side
+
+
+@pytest.mark.parametrize("share", [-0.1, float("nan"), float("inf"), "0.1", True])
+def test_a_share_that_is_no_number_from_zero_up_is_refused(embedded, share):
+    with pytest.raises(ValueError, match="^rebuild_share must be a finite number, 0 or more, not "):
+        _builder("pruned", "mips", rebuild_share=share)
+
+
+@pytest.mark.parametrize("variable", ["-1", "nan", "inf", "5%"])
+def test_a_variable_that_is_no_number_from_zero_up_is_refused(
+    tmp_path, embedded, monkeypatch, variable
+):
+    index = tmp_path / "docs.leann"
+    _build(index, _corpus(20, seed=33), "pruned", "mips")
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    monkeypatch.setenv(SHARE_VARIABLE, variable)
+    with pytest.raises(ValueError, match=f"^{SHARE_VARIABLE} must be a finite number"):
+        _update(index, "pruned", "mips", remove=["p1"])
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+
+
+@pytest.mark.parametrize("share", [0, 0.1])
+def test_other_backends_refuse_a_share(share):
+    with pytest.raises(ValueError) as error:
+        LeannBuilder(backend_name="ivf", rebuild_share=share)
+    assert str(error.value) == "rebuild_share applies to the hnsw backend only, not ivf."
 
 
 def test_a_side_file_naming_labels_the_graph_lacks_is_refused(tmp_path, embedded):
@@ -647,7 +773,7 @@ def test_an_update_stopped_after_each_step(tmp_path, embedded, monkeypatch, cras
         after(LeannBuilder, "_compact_passages")
     else:
         # The two last steps happen only when the update rebuilds the graph.
-        crash.setenv("LEANN_HNSW_REBUILD_SHARE", "0.05")
+        crash.setenv(SHARE_VARIABLE, "0.05")
         real_swap = hnsw_backend.swap_in_graph
 
         def swap(index_path, staging_dir, write_meta):
@@ -718,7 +844,7 @@ def test_a_failed_update_leaves_the_index_as_it_was(
 ):
     """The removals wait for the new passages, as they do for IVF (#579)."""
     index = tmp_path / "docs.leann"
-    _build(index, _corpus(30, seed=27), "pruned", "mips")
+    _build(index, _corpus(30, seed=27), "pruned", "mips", rebuild_share=0.1)
     before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
     embed = api.compute_embeddings
 
@@ -734,7 +860,7 @@ def test_a_failed_update_leaves_the_index_as_it_was(
 
     monkeypatch.setattr(api, "compute_embeddings", compute_embeddings)
     ids = {"live ID": ["p2", "p5"], "ID used twice": ["p2", "p2"]}.get(scenario, ["p2", "a", "b"])
-    builder = _builder("pruned", "mips")
+    builder = _builder("pruned", "mips", rebuild_share=0.5)
     for n, passage_id in enumerate(ids):
         builder.add_text(_text([0.1 * n, 0.9, -0.3, 0.4]), metadata={"id": passage_id})
     embedded.clear()
@@ -782,8 +908,9 @@ def test_server_answers_removed_nodes_from_their_stored_vectors(tmp_path, embedd
     assert flat == pytest.approx(vectors[9].tolist() + vectors[2].tolist(), rel=1e-5)
 
 
-def _cli_index(tmp_path, monkeypatch, files: dict[str, str]):
-    """`leann build docs --docs <tmp_path>/docs` over one text file per passage, run in process."""
+def _cli_index(tmp_path, monkeypatch, files: dict[str, str], *options: str):
+    """`leann build docs --docs <tmp_path>/docs <options>` over one text file per passage, run in
+    process; returns the command without the options."""
     import asyncio
 
     from leann.cli import LeannCLI
@@ -811,7 +938,7 @@ def _cli_index(tmp_path, monkeypatch, files: dict[str, str]):
     monkeypatch.setattr(cli, "load_documents", load_documents)
     monkeypatch.setattr(cli, "register_project_dir", lambda: None)
     build = ["build", "docs", "--docs", str(docs), "--backend-name", "hnsw"]
-    asyncio.run(cli.build_index(cli.create_parser().parse_args(build)))
+    asyncio.run(cli.build_index(cli.create_parser().parse_args([*build, *options])))
     return cli, build, docs
 
 
@@ -844,6 +971,57 @@ def test_cli_updates_a_modified_a_removed_and_an_added_file(tmp_path, embedded, 
     asyncio.run(cli.build_index(cli.create_parser().parse_args(build)))
     assert not Path(f"{index}.meta.json").exists()
     assert not _side_file(index).exists()
+
+
+def test_the_cli_replays_the_share_that_the_index_records(tmp_path, embedded, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    # An update that lost the index's share would rebuild the graph and empty the side state.
+    monkeypatch.setenv(SHARE_VARIABLE, "0")
+    cli, build, docs = _cli_index(
+        tmp_path, monkeypatch, _corpus(12, seed=34, prefix="f"), "--rebuild-share", "0.5"
+    )
+    index = Path(cli.get_index_path("docs"))
+
+    def edit_then(name: str, command) -> tuple[int, int]:
+        (docs / f"{name}.txt").write_text(_text([0.7, -0.7, 0.1, int(name[1:])]), encoding="utf-8")
+        asyncio.run(command)
+        return _side_counts(index)
+
+    def leann_build(*options):
+        return cli.build_index(cli.create_parser().parse_args([*build, *options]))
+
+    def leann_rebuild(force=False):
+        return cli.rebuild_index(SimpleNamespace(index_name="docs", force=force))
+
+    assert _recorded_share(index) == 0.5
+    assert edit_then("f1", leann_build()) == (1, 1)
+    assert edit_then("f2", leann_rebuild()) == (2, 2)
+    assert edit_then("f3", cli._watch_trigger_build("docs")) == (3, 3)
+    assert _recorded_share(index) == 0.5
+    # A share given to a later build replaces it, also for a full rebuild after a build without one.
+    assert edit_then("f4", leann_build("--rebuild-share", "2")) == (4, 4)
+    assert edit_then("f5", leann_build()) == (5, 5)
+    assert edit_then("f6", leann_rebuild(force=True)) == (0, 0)
+    assert _recorded_share(index) == 2
+    assert edit_then("f7", cli._watch_trigger_build("docs")) == (1, 1)
+
+
+def test_the_build_command_describes_and_forwards_the_share(capsys):
+    from leann.cli import LeannCLI
+
+    parser = LeannCLI().create_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["build", "--help"])
+    described = " ".join(capsys.readouterr().out.split())
+    option = described[described.index("--rebuild-share R HNSW only: ") :]
+    assert "default: 0.05" in option[: option.index("--compact")]
+
+    build = ["build", "docs", "--docs", "."]
+    given = parser.parse_args([*build, "--rebuild-share", "0"])
+    assert LeannCLI._backend_build_options(given) == {"rebuild_share": 0.0}
+    assert LeannCLI._backend_build_options(parser.parse_args(build)) == {}
 
 
 def test_the_metadata_records_the_side_state_it_commits(tmp_path, embedded):

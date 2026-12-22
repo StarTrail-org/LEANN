@@ -14,11 +14,15 @@
   search time. Removals follow the paper's soft deletion; additions do not follow its delayed
   insertion: they are never inserted into the graph, and every query scores all of them until the
   update that rebuilds the graph from the passage store, once removed and added passages together
-  pass `LEANN_HNSW_REBUILD_SHARE` (default 0.05) of the graph's nodes. That cost grows linearly
+  pass a share of the graph's nodes. That cost grows linearly
   with the buffered passages and needs no recomputation: on the index of LEANN's sources above,
   with 1, 2.5 and 5% of its 3,589 nodes as buffered additions, the exact scoring took 0.20, 0.22
   and 0.24 ms per query, and the passages a query recomputes stayed the same (about 830, about
   20 s per query).
+- `leann build --rebuild-share R`, or `rebuild_share=R` in `LeannBuilder`, sets that share for one
+  index (default 0.05, the paper's example). The metadata records it, and later updates, `leann
+  rebuild` and `leann watch` use it; a value given with a later update replaces it.
+  `LEANN_HNSW_REBUILD_SHARE` changes the default for indexes that record none.
 - The metadata records the side file (`side_state`: counts, the graph's size, its SHA-256) and is
   the update's commit; every file an update writes is replaced whole (written beside, synced,
   renamed), so an update that stops leaves the old index or the new one. A side file that the

@@ -527,6 +527,13 @@ Examples:
             help="Build threads (default: backend's own; HNSW all cores on Linux, DiskANN 8)",
         )
         build_parser.add_argument(
+            "--rebuild-share",
+            type=float,
+            default=None,
+            metavar="R",
+            help="HNSW only: when a later build or `leann watch` updates the index, rebuild its graph once the removed and added passages together exceed this share of the graph's nodes; 0 rebuilds on every change. Stored with the index (default: 0.05, or LEANN_HNSW_REBUILD_SHARE if set)",
+        )
+        build_parser.add_argument(
             "--compact",
             action=argparse.BooleanOptionalAction,
             default=False,
@@ -2348,11 +2355,11 @@ Examples:
 
     @staticmethod
     def _backend_build_options(args) -> dict[str, Any]:
-        """--graph-degree/--complexity/--num-threads when given; otherwise each backend keeps
-        its own default."""
+        """--graph-degree/--complexity/--num-threads/--rebuild-share when given; otherwise each
+        backend keeps its own default."""
         return {
             key: value
-            for key in ("graph_degree", "complexity", "num_threads")
+            for key in ("graph_degree", "complexity", "num_threads", "rebuild_share")
             if (value := getattr(args, key)) is not None
         }
 
@@ -3149,6 +3156,8 @@ Examples:
         add_option("--num-threads", config_or_backend("num_threads", "num_threads"))
         # Indexes from before passage_id_scheme was recorded are sequential, the parser default.
         add_option("--id-scheme", meta.get("passage_id_scheme"))
+        # An update can replace the recorded share, so the metadata has the one in effect.
+        add_option("--rebuild-share", bkw.get("rebuild_share"))
 
         compact = (
             build_config["compact"]
