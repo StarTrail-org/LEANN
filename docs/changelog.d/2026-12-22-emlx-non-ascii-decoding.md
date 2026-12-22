@@ -9,8 +9,9 @@
 - The reader now reads the file as bytes, keeps only the message counted by the
   length prefix, parses it with the default email policy so encoded-word headers
   are decoded, and decodes each body part with the charset that part declares.
-  A header the policy cannot parse is kept as its raw text, so one bad address
-  does not drop the message. Bytes that are not valid in the declared charset
-  are decoded as UTF-8 when that works, otherwise with that charset and
+  A header the policy cannot parse is kept as its raw text, with bytes that are
+  not valid UTF-8 replaced, so one bad address does not drop the message and the
+  passage file can still be written. Bytes that are not valid in the declared
+  charset are decoded as UTF-8 when that works, otherwise with that charset and
   replacement characters, which keeps the rest of a gb2312 part that actually
   contains gbk. HTML is still included only when `include_html` is set.

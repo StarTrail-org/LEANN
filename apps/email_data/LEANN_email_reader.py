@@ -66,27 +66,16 @@ class EmlxReader(BaseReader):
         """Header text, or the raw value when policy.default cannot parse it.
 
         Address headers such as ``From: a@[`` or a display-name that decodes
-        to a newline make ``msg.get`` raise. compat32 still indexed those
-        messages; keeping the raw line is better than dropping the mail.
+        to a newline make ``msg.get`` raise. The raw value is kept, and bytes
+        that are not valid UTF-8 are replaced, so the message can still be
+        written into the index.
         """
         try:
-            value = msg.get(name)
+            return str(msg.get(name, default))
         except Exception:
-            value = None
-            wanted = name.lower()
-            try:
-                for key, raw in msg.raw_items():
-                    if key.lower() == wanted and raw:
-                        value = raw.strip()
-                        break
-            except Exception:
-                value = None
-            if not value:
-                return default
-            return str(value)
-        if value is None:
-            return default
-        return str(value)
+            raw = next(v for k, v in msg.raw_items() if k.lower() == name.lower())
+            # Undecodable bytes are surrogates here, which cannot be written as UTF-8.
+            return raw.strip().encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
     def _payload_to_text(self, payload: object, charset: str | None = None) -> str:
         """Decode one body part.
@@ -153,13 +142,11 @@ class EmlxReader(BaseReader):
 
                         try:
                             # policy.default decodes RFC 2047 encoded-words.
-                            # compat32 leaves them as "=?utf-8?q?...?=".
                             msg = email.message_from_bytes(
                                 self._emlx_message_bytes(raw), policy=policy.default
                             )
 
-                            # Extract email metadata. A bad address header must not
-                            # discard the message: main indexed those mails.
+                            # A header the policy cannot parse must not discard the message.
                             subject = self._header_text(msg, "Subject", "No Subject")
                             from_addr = self._header_text(msg, "From", "Unknown")
                             to_addr = self._header_text(msg, "To", "Unknown")

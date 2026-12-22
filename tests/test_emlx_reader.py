@@ -84,11 +84,12 @@ def test_emlx_reader_decodes_each_part_charset_and_skips_html_unless_asked(tmp_p
 
 
 def test_emlx_reader_keeps_mail_when_address_header_cannot_be_parsed(tmp_path):
-    # policy.default raises on these From values; compat32 indexed the mail.
+    # policy.default raises on these From values; the message is still indexed.
     body = b"presupuesto del trimestre\n"
     headers = {
         "newline.emlx": b"From: =?utf-8?q?a=0Ab?= <a@x.com>\n",
         "domain.emlx": b"From: a@[\n",
+        "rawaddr.emlx": b"From: \xbb\xe1\xd2\xe9 <a@[1.2.3.4>\n",
     }
     for name, from_header in headers.items():
         message = (
@@ -104,8 +105,10 @@ def test_emlx_reader_keeps_mail_when_address_header_cannot_be_parsed(tmp_path):
 
     docs = EmlxReader().load_data(str(tmp_path))
 
-    assert len(docs) == 2
+    assert len(docs) == 3
     assert all("presupuesto del trimestre" in doc.text for doc in docs)
+    for doc in docs:
+        doc.text.encode("utf-8")
 
 
 def test_emlx_reader_keeps_cjk_when_gb2312_body_contains_gbk_bytes(tmp_path):
