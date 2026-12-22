@@ -1008,6 +1008,40 @@ def test_the_cli_replays_the_share_that_the_index_records(tmp_path, embedded, mo
     assert edit_then("f7", cli._watch_trigger_build("docs")) == (1, 1)
 
 
+@pytest.mark.parametrize("change", ["modified", "removed"])
+def test_a_forced_rebuild_keeps_the_graph_format_that_updates_kept(
+    tmp_path, embedded, monkeypatch, change
+):
+    import asyncio
+    from types import SimpleNamespace
+
+    files = _corpus(12, seed=35, prefix="f")
+    cli, build, docs = _cli_index(tmp_path, monkeypatch, files, "--compact")
+    index = Path(cli.get_index_path("docs"))
+
+    def compact_after(*options, edit=None) -> bool:
+        """Build with these options, or rebuild by name when there are none."""
+        if edit and change == "modified":
+            (docs / f"{edit}.txt").write_text(_text([0.7, -0.7, 0.1, 0.2]), encoding="utf-8")
+        elif edit:
+            (docs / f"{edit}.txt").unlink()
+        if options:
+            asyncio.run(cli.build_index(cli.create_parser().parse_args(options)))
+        else:
+            asyncio.run(cli.rebuild_index(SimpleNamespace(index_name="docs", force=True)))
+        return json.loads(Path(f"{index}.meta.json").read_text(encoding="utf-8"))["is_compact"]
+
+    assert compact_after(*build, edit="f1")
+    assert _side_counts(index)[0] == 1  # an update, which keeps the graph
+    assert compact_after()
+    # A full build records what its own command says, and an update an explicit --compact.
+    assert not compact_after(*build, "--force")
+    assert not compact_after()
+    assert not compact_after(*build, "--compact", edit="f2")
+    assert _side_counts(index)[0] == 1
+    assert compact_after()
+
+
 def test_the_build_command_describes_and_forwards_the_share(capsys):
     from leann.cli import LeannCLI
 

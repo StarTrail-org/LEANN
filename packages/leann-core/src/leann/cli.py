@@ -2866,6 +2866,12 @@ Examples:
                     )
                 )
 
+                # An update keeps the index's graph format, whatever this command's --compact says.
+                is_compact = meta.get(
+                    "is_compact", meta.get("backend_kwargs", {}).get("is_compact", True)
+                )
+                update_config = {**build_config, "compact": args.compact or is_compact}
+
                 # Remove-only fast path: no load/chunk, just remove IDs from index
                 if can_update and removed_paths and not new_paths and not modified_paths:
                     result = self._incremental_remove_only(
@@ -2873,7 +2879,7 @@ Examples:
                     )
                     if result:
                         self._commit_synchronizers(synchronizers)
-                        self._write_sync_config_for_docs(index_dir, docs_paths, args, build_config)
+                        self._write_sync_config_for_docs(index_dir, docs_paths, args, update_config)
                         self.register_project_dir()
                         return
 
@@ -2920,7 +2926,7 @@ Examples:
                         scope_roots,
                     )
                     self._commit_synchronizers(synchronizers)
-                    self._write_sync_config_for_docs(index_dir, docs_paths, args, build_config)
+                    self._write_sync_config_for_docs(index_dir, docs_paths, args, update_config)
                     self.register_project_dir()
                     return
 
