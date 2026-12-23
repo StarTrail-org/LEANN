@@ -276,6 +276,13 @@ def _query_ollama_context_limit(model_name: str, base_url: str) -> Optional[int]
     return None
 
 
+# Node.js cold start plus `client.embedding.load()` (which actually loads the
+# model in LM Studio) can take well over ten seconds on a slow or loaded
+# machine, and every second past the deadline is a silent fallback to the
+# registry default. Override with LEANN_LMSTUDIO_TIMEOUT when that happens.
+_DEFAULT_LMSTUDIO_TIMEOUT = 10
+
+
 def _query_lmstudio_context_limit(model_name: str, base_url: str) -> Optional[int]:
     """
     Query LM Studio SDK for model context length via Node.js subprocess.
@@ -323,7 +330,7 @@ def _query_lmstudio_context_limit(model_name: str, base_url: str) -> Optional[in
                 # Append to existing NODE_PATH if present
                 existing_node_path = env.get("NODE_PATH", "")
                 env["NODE_PATH"] = (
-                    f"{global_modules}:{existing_node_path}"
+                    f"{global_modules}{os.pathsep}{existing_node_path}"
                     if existing_node_path
                     else global_modules
                 )
@@ -335,7 +342,7 @@ def _query_lmstudio_context_limit(model_name: str, base_url: str) -> Optional[in
             ["node", "-e", js_code, "--", base_url, model_name],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=_parse_positive_int_env("LEANN_LMSTUDIO_TIMEOUT", _DEFAULT_LMSTUDIO_TIMEOUT),
             env=env,
         )
 
