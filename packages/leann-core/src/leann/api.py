@@ -10,6 +10,7 @@ import pickle
 import re
 import threading
 import time
+import unicodedata
 import warnings
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -99,6 +100,8 @@ def _fts5_cjk_ngrams(match: re.Match[str]) -> str:
 
 def _fts5_cjk_query(query: str) -> str:
     """Build a safe FTS5 query that requires every CJK bigram in each term."""
+    # Compose accents before splitting so a combining mark cannot break a word in two.
+    query = unicodedata.normalize("NFC", query)
     # Unicode \w includes CJK, so exclude it from the non-CJK alternative.
     tokens = re.findall(rf"[{_CJK_CHARACTERS}]+|[^\W{_CJK_CHARACTERS}]+", query.lower())
     terms = []

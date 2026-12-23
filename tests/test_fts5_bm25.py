@@ -24,6 +24,20 @@ def test_fts5_bm25_matches_chinese_substrings_after_reopen(tmp_path):
         reopened.close()
 
 
+def test_fts5_bm25_matches_decomposed_accents_after_reopen(tmp_path):
+    db_path = tmp_path / "accents.sqlite"
+    index = Fts5BM25Index(str(db_path))
+    index.fit([{"id": "word", "text": "caféine"}, {"id": "prefix", "text": "cafe"}])
+    index.close()
+
+    reopened = Fts5BM25Index(str(db_path))
+    try:
+        for query in ("caféine", "cafe\u0301ine"):
+            assert [result.id for result in reopened.search(query)] == ["word"]
+    finally:
+        reopened.close()
+
+
 def test_fts5_bm25_keeps_legacy_database_query_format(tmp_path):
     db_path = tmp_path / "legacy.sqlite"
     index = Fts5BM25Index(str(db_path), cjk_ngrams=False)
