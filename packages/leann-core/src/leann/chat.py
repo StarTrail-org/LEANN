@@ -727,7 +727,9 @@ class HFChat(LLMInterface):
             # Fallback for models without chat template
             formatted_prompt = prompt
 
-        # Tokenize input
+        # Tokenize input. The question and the reply marker are at the end of the
+        # prompt, so an over-long prompt has to lose its start instead.
+        self.tokenizer.truncation_side = "left"
         inputs = self.tokenizer(
             formatted_prompt,
             return_tensors="pt",
