@@ -2914,6 +2914,13 @@ Examples:
                     and same_embedding
                 )
 
+                # An update leaves the index pruned or not, as it was, and --recompute is the default,
+                # so unless this command says --no-recompute, a rebuild replays the index's own value.
+                is_recompute = args.recompute and meta.get(
+                    "is_pruned", meta.get("backend_kwargs", {}).get("is_recompute", True)
+                )
+                update_config = {**build_config, "recompute": bool(is_recompute)}
+
                 # Remove-only fast path: no load/chunk, just remove IDs from index
                 if can_ivf_update and removed_paths and not new_paths and not modified_paths:
                     result = self._incremental_ivf_remove_only(
@@ -2921,7 +2928,7 @@ Examples:
                     )
                     if result:
                         self._commit_synchronizers(synchronizers)
-                        self._write_sync_config_for_docs(index_dir, docs_paths, args, build_config)
+                        self._write_sync_config_for_docs(index_dir, docs_paths, args, update_config)
                         self.register_project_dir()
                         return
 
@@ -2967,7 +2974,7 @@ Examples:
                     )
                     if result:
                         self._commit_synchronizers(synchronizers)
-                        self._write_sync_config_for_docs(index_dir, docs_paths, args, build_config)
+                        self._write_sync_config_for_docs(index_dir, docs_paths, args, update_config)
                         self.register_project_dir()
                         return
 
@@ -2980,7 +2987,7 @@ Examples:
                     )
                     if result:
                         self._commit_synchronizers(synchronizers)
-                        self._write_sync_config_for_docs(index_dir, docs_paths, args, build_config)
+                        self._write_sync_config_for_docs(index_dir, docs_paths, args, update_config)
                         self.register_project_dir()
                         return
 
@@ -3213,9 +3220,10 @@ Examples:
             build_args_list.append(true_flag if bool(value) else false_flag)
 
         def config_or_backend(config_key: str, backend_key: str) -> Any:
-            if config_key in build_config:
-                return build_config[config_key]
-            return bkw.get(backend_key)
+            # An update records None for an option that its command did not give, but the index
+            # keeps the graph built with that option, and the metadata still has the value.
+            value = build_config.get(config_key)
+            return bkw.get(backend_key) if value is None else value
 
         add_option("--graph-degree", config_or_backend("graph_degree", "graph_degree"))
         add_option("--complexity", config_or_backend("complexity", "complexity"))
