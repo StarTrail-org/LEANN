@@ -505,7 +505,7 @@ class OllamaChat(LLMInterface):
 
             # Check if the Ollama server is responsive
             if self.host:
-                requests.get(self.host)
+                requests.get(self.host, timeout=5)
 
             # Pre-check model availability with helpful suggestions
             model_error = validate_model_and_suggest(model, "ollama", self.host)
@@ -515,6 +515,15 @@ class OllamaChat(LLMInterface):
         except ImportError:
             raise ImportError(
                 "The 'requests' library is required for Ollama. Please install it with 'pip install requests'."
+            )
+        except requests.exceptions.Timeout:
+            logger.error(
+                f"Timed out connecting to Ollama at {self.host}. "
+                "Please ensure Ollama is running and responsive."
+            )
+            raise ConnectionError(
+                f"Timed out connecting to Ollama at {self.host}. "
+                "Please ensure Ollama is running and responsive."
             )
         except requests.exceptions.ConnectionError:
             logger.error(
