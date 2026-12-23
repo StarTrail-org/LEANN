@@ -2868,7 +2868,7 @@ Examples:
             meta_path = index_dir / "documents.leann.meta.json"
             new_paths, removed_paths, modified_paths = self._detect_build_changes(synchronizers)
 
-            if not new_paths and not removed_paths and not modified_paths:
+            if meta_path.exists() and not (new_paths or removed_paths or modified_paths):
                 print("Index up to date.")
                 return
 
