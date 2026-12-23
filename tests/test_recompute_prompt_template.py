@@ -45,8 +45,10 @@ def test_search_applies_each_template_once(
     builder.build_index_from_arrays(str(index_path), ["0", "1"], np.eye(2, 4, dtype=np.float32))
 
     searcher = LeannSearcher(str(index_path), enable_warmup=False, use_daemon=False)
-    searcher.backend_impl.embedding_server_manager = EmbeddingServerManager(
-        "template_log_hnsw_server"
+    monkeypatch.setattr(
+        searcher.backend_impl,
+        "embedding_server_manager",
+        EmbeddingServerManager("template_log_hnsw_server"),
     )
     try:
         searcher.search("fruit", top_k=2)
