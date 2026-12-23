@@ -20,23 +20,27 @@ def _fake_embeddings(texts, *_args, **_kwargs):
 
 
 @pytest.fixture(params=["ivf", "hnsw"])
-def build(request, tmp_path, monkeypatch):
-    """Run `leann build proj --docs <paths>` and return the indexed texts, sorted."""
+def backend(request):
     pytest.importorskip(f"leann_backend_{request.param}")
+    return request.param
+
+
+@pytest.fixture
+def build(backend, tmp_path, monkeypatch):
+    """Run `leann build proj --docs <paths>` and return the indexed texts, sorted."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("leann.api.compute_embeddings", _fake_embeddings)
     cli = LeannCLI()
     monkeypatch.setattr(cli, "register_project_dir", lambda: None)
 
     def run(*paths):
-        command = ["build", "proj", f"--backend-name={request.param}", "--no-recompute"]
+        command = ["build", "proj", f"--backend-name={backend}", "--no-recompute"]
         args = cli.create_parser().parse_args([*command, "--docs", *map(str, paths)])
         asyncio.run(cli.build_index(args))
         passages = cli.indexes_dir / "proj" / "documents.leann.passages.jsonl"
         lines = passages.read_text(encoding="utf-8").splitlines()
         return sorted(json.loads(line)["text"] for line in lines)
 
-    run.backend = request.param
     return run
 
 
@@ -67,8 +71,8 @@ def test_a_deleted_file_leaves_the_index(build, tmp_path):
     assert build(a, b) == ["alpha", "bravo"]
 
 
-def test_an_edited_file_named_alone_replaces_its_old_passages(build, tmp_path):
-    if build.backend != "ivf":
+def test_an_edited_file_named_alone_replaces_its_old_passages(build, backend, tmp_path):
+    if backend != "ivf":
         pytest.skip("HNSW cannot remove passages in place")
     docs = tmp_path / "docs"
     docs.mkdir()
