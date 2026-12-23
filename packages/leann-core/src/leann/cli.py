@@ -280,14 +280,16 @@ def suppress_cpp_output(suppress: bool = True):
         yield
     finally:
         # 5. Restore everything
-        #    Flush wrappers first (they still need the saved fds to be open)
-        for handler in stderr_handlers:
-            handler.setStream(old_sys_stderr)
-        py_stdout.flush()
-        py_stderr.flush()
-
+        #    sys.stderr goes before the handlers: a logging._StderrHandler (dill has one, and torch
+        #    imports dill if it is installed) always uses sys.stderr and refuses another stream.
         sys.stdout = old_sys_stdout
         sys.stderr = old_sys_stderr
+        for handler in stderr_handlers:
+            handler.setStream(old_sys_stderr)
+
+        #    Flush the wrappers while the saved fds are still open
+        py_stdout.flush()
+        py_stderr.flush()
 
         os.dup2(saved_stdout_fd, 1)
         os.dup2(saved_stderr_fd, 2)
@@ -1184,12 +1186,15 @@ Examples:
                     gitmodules_path = current_dir / ".gitmodules"
                     if gitmodules_path.exists():
                         # Read .gitmodules to check if this path is a submodule
-                        gitmodules_content = gitmodules_path.read_text()
+                        gitmodules_content = gitmodules_path.read_text(encoding="utf-8")
                         # Convert path to relative to git root
                         try:
                             relative_path = path.resolve().relative_to(current_dir)
-                            # Check if this path appears in .gitmodules
-                            return f"path = {relative_path}" in gitmodules_content
+                            # Compare whole paths: "src" is not the submodule "src/vendor/lib"
+                            submodule_paths = re.findall(
+                                r"^\s*path\s*=\s*(.+?)\s*$", gitmodules_content, re.MULTILINE
+                            )
+                            return relative_path.as_posix() in submodule_paths
                         except ValueError:
                             # Path is not under git root
                             return False
@@ -2899,7 +2904,7 @@ Examples:
             meta_path = index_dir / "documents.leann.meta.json"
             new_paths, removed_paths, modified_paths = self._detect_build_changes(synchronizers)
 
-            if not new_paths and not removed_paths and not modified_paths:
+            if meta_path.exists() and not (new_paths or removed_paths or modified_paths):
                 print("Index up to date.")
                 return
 
@@ -2945,6 +2950,13 @@ Examples:
                     and same_embedding
                 )
 
+                # An update leaves the index pruned or not, as it was, and --recompute is the default,
+                # so unless this command says --no-recompute, a rebuild replays the index's own value.
+                is_recompute = args.recompute and meta.get(
+                    "is_pruned", meta.get("backend_kwargs", {}).get("is_recompute", True)
+                )
+                update_config = {**build_config, "recompute": bool(is_recompute)}
+
                 # Remove-only fast path: no load/chunk, just remove IDs from index
                 if can_ivf_update and removed_paths and not new_paths and not modified_paths:
                     result = self._incremental_ivf_remove_only(
@@ -2952,7 +2964,7 @@ Examples:
                     )
                     if result:
                         self._commit_synchronizers(synchronizers)
-                        self._write_sync_config_for_docs(index_dir, docs_paths, args, build_config)
+                        self._write_sync_config_for_docs(index_dir, docs_paths, args, update_config)
                         self.register_project_dir()
                         return
 
@@ -2998,7 +3010,7 @@ Examples:
                     )
                     if result:
                         self._commit_synchronizers(synchronizers)
-                        self._write_sync_config_for_docs(index_dir, docs_paths, args, build_config)
+                        self._write_sync_config_for_docs(index_dir, docs_paths, args, update_config)
                         self.register_project_dir()
                         return
 
@@ -3011,7 +3023,7 @@ Examples:
                     )
                     if result:
                         self._commit_synchronizers(synchronizers)
-                        self._write_sync_config_for_docs(index_dir, docs_paths, args, build_config)
+                        self._write_sync_config_for_docs(index_dir, docs_paths, args, update_config)
                         self.register_project_dir()
                         return
 
@@ -3244,9 +3256,10 @@ Examples:
             build_args_list.append(true_flag if bool(value) else false_flag)
 
         def config_or_backend(config_key: str, backend_key: str) -> Any:
-            if config_key in build_config:
-                return build_config[config_key]
-            return bkw.get(backend_key)
+            # An update records None for an option that its command did not give, but the index
+            # keeps the graph built with that option, and the metadata still has the value.
+            value = build_config.get(config_key)
+            return bkw.get(backend_key) if value is None else value
 
         add_option("--graph-degree", config_or_backend("graph_degree", "graph_degree"))
         add_option("--complexity", config_or_backend("complexity", "complexity"))

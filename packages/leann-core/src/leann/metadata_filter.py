@@ -298,25 +298,49 @@ class MetadataFilterEngine:
         expected_decimal = self._as_decimal(expected_value)
         if field_decimal is None or expected_decimal is None:
             return False
+
+        if isinstance(field_value, str) and isinstance(expected_value, str):
+            # Ordering falls back to lexicographic comparison when a
+            # string's Decimal reading is not finite ("inf" vs
+            # "Infinity"), so equality stays exact for those readings;
+            # identical strings already matched above.
+            return (
+                field_decimal.is_finite()
+                and expected_decimal.is_finite()
+                and field_decimal == expected_decimal
+            )
+
+        if not (field_decimal.is_finite() and expected_decimal.is_finite()):
+            return field_decimal == expected_decimal
+
         if field_decimal == expected_decimal:
             return True
 
-        # A float filter against a numeric string: also accept exact binary
-        # float equality (e.g. the decimal expansion of 0.1), which the
-        # Decimal(str(float)) reading above would miss. Finite values only,
-        # so "1e999" does not collapse into infinity.
-        if (isinstance(field_value, float) and isinstance(expected_value, str)) or (
-            isinstance(field_value, str) and isinstance(expected_value, float)
+        # Pairs the ordering operators route through float() (anything
+        # involving a float or a Decimal) also accept equality under
+        # that same reading, e.g. "0.1" against the float 0.1, whose
+        # exact binary value is not the Decimal 0.1. The conversion
+        # mirrors _numeric_compare (int/float values pass through, so
+        # int/float comparison stays exact). Finite values only, so
+        # "1e999" does not collapse into infinity.
+        if isinstance(field_value, (float, Decimal)) or isinstance(
+            expected_value, (float, Decimal)
         ):
             try:
-                field_float = float(field_value)
-                expected_float = float(expected_value)
-            except (OverflowError, ValueError):
+                field_num = (
+                    field_value if isinstance(field_value, (int, float)) else float(field_value)
+                )
+                expected_num = (
+                    expected_value
+                    if isinstance(expected_value, (int, float))
+                    else float(expected_value)
+                )
+            except (OverflowError, ValueError, TypeError):
                 return False
             return (
-                math.isfinite(field_float)
-                and math.isfinite(expected_float)
-                and field_float == expected_float
+                math.isfinite(field_num)
+                and math.isfinite(expected_num)
+                and field_num == expected_num
             )
         return False
 
@@ -330,7 +354,11 @@ class MetadataFilterEngine:
         if isinstance(value, int):
             return Decimal(value)
         if isinstance(value, float):
-            return Decimal(str(value))
+            # Exact binary value, not Decimal(str(value)): the str
+            # reading rounds 1e30 to 10**30, which would call
+            # 1e30 == 10**30 while the ordering operators (exact
+            # int/float comparison) say 1e30 > 10**30.
+            return Decimal(value)
         if isinstance(value, str):
             try:
                 return Decimal(value)
