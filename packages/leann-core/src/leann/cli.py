@@ -3596,8 +3596,6 @@ Examples:
         provider_options = {}
         if args.embedding_prompt_template:
             provider_options["prompt_template"] = args.embedding_prompt_template
-
-
         try:
             metadata_filters = parse_metadata_filters(getattr(args, "metadata_filters", None))
         except MetadataFilterError as e:
@@ -3607,8 +3605,6 @@ Examples:
 
             print(f"Error: {e}")
             return
-
-
         saved_fd = None
         if json_mode:
             sys.stdout.flush()

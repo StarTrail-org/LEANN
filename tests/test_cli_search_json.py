@@ -2,7 +2,6 @@
 import asyncio
 
 import pytest
-
 from leann.cli import LeannCLI
 
 
@@ -10,9 +9,7 @@ from leann.cli import LeannCLI
     "filters",
     ["not-json", "[1, 2, 3]"],
 )
-def test_json_search_invalid_metadata_filters(
-    tmp_path, monkeypatch, capsys, filters
-):
+def test_json_search_invalid_metadata_filters(tmp_path, monkeypatch, capsys, filters):
     monkeypatch.chdir(tmp_path)
 
     cli = LeannCLI()
@@ -26,14 +23,16 @@ def test_json_search_invalid_metadata_filters(
     )
 
     # Simulate a search with invalid metadata filters.
-    args = parser.parse_args([
-        "search",
-        "my-docs",
-        "test query",
-        "--json",
-        "--metadata-filters",
-        filters,
-    ])
+    args = parser.parse_args(
+        [
+            "search",
+            "my-docs",
+            "test query",
+            "--json",
+            "--metadata-filters",
+            filters,
+        ]
+    )
 
     # Verify that invalid input returns exit code 2.
     with pytest.raises(SystemExit) as exc:
