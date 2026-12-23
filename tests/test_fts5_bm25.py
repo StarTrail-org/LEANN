@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from unittest.mock import Mock
 
@@ -140,3 +141,17 @@ def test_searcher_cleanup_closes_bm25_connection(tmp_path, monkeypatch):
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
         connection.execute("SELECT 1")
     searcher.cleanup()
+
+
+def test_build_from_arrays_writes_bm25_index(tmp_path, monkeypatch):
+    monkeypatch.setitem(BACKEND_REGISTRY, "bm25-test", Mock())
+    path = str(tmp_path / "docs.leann")
+    builder = LeannBuilder(backend_name="bm25-test", dimensions=2)
+    builder.add_text("coral reefs")
+    builder.build_index_from_arrays(path, ["reef"], np.zeros((1, 2), dtype=np.float32))
+
+    meta = json.loads((tmp_path / "docs.leann.meta.json").read_text(encoding="utf-8"))
+    assert meta["bm25_backend"] == "fts5"
+    index = Fts5BM25Index(str(tmp_path / meta["bm25_db"]))
+    assert [hit.id for hit in index.search("coral")] == ["reef"]
+    index.close()

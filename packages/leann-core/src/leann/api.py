@@ -965,6 +965,11 @@ class LeannBuilder:
             meta_data["is_compact"] = is_compact
             meta_data["is_pruned"] = bool(is_recompute)
 
+        if self.prebuild_bm25:
+            self._build_bm25_fts5(index_dir, index_name)
+            meta_data["bm25_backend"] = "fts5"
+            meta_data["bm25_db"] = f"{index_name}.bm25.sqlite"
+
         with open(leann_meta_path, "w", encoding="utf-8") as f:
             json.dump(meta_data, f, indent=2)
 
