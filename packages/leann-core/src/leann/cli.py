@@ -269,14 +269,16 @@ def suppress_cpp_output(suppress: bool = True):
         yield
     finally:
         # 5. Restore everything
-        #    Flush wrappers first (they still need the saved fds to be open)
-        for handler in stderr_handlers:
-            handler.setStream(old_sys_stderr)
-        py_stdout.flush()
-        py_stderr.flush()
-
+        #    sys.stderr goes before the handlers: a logging._StderrHandler (dill has one, and torch
+        #    imports dill if it is installed) always uses sys.stderr and refuses another stream.
         sys.stdout = old_sys_stdout
         sys.stderr = old_sys_stderr
+        for handler in stderr_handlers:
+            handler.setStream(old_sys_stderr)
+
+        #    Flush the wrappers while the saved fds are still open
+        py_stdout.flush()
+        py_stderr.flush()
 
         os.dup2(saved_stdout_fd, 1)
         os.dup2(saved_stderr_fd, 2)
