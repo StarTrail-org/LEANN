@@ -590,6 +590,8 @@ class OllamaChat(LLMInterface):
                     json_part = json.loads(part)
                     full_response += json_part.get("response", "")
                     if json_part.get("done"):
+                        if json_part.get("done_reason") == "length":
+                            print("The query is exceeding the maximum allowed number of tokens")
                         break
             return full_response
         except requests.exceptions.RequestException as e:
@@ -824,6 +826,10 @@ class GeminiChat(LLMInterface):
                 contents=prompt,
                 config=generation_config,
             )
+            candidates = getattr(response, "candidates", None)
+            finish_reason = getattr(candidates[0], "finish_reason", None) if candidates else None
+            if finish_reason == "MAX_TOKENS":
+                print("The query is exceeding the maximum allowed number of tokens")
             # Handle potential None response text
             response_text = response.text
             if response_text is None:
