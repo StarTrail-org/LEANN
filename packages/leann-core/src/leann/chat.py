@@ -662,7 +662,10 @@ class HFChat(LLMInterface):
 
             # Set timeout for model loading (60 seconds). Signal handlers can only
             # be installed from the main thread, so other threads load without it.
-            use_alarm = threading.current_thread() is threading.main_thread()
+            # Windows has no SIGALRM and loads without it too.
+            use_alarm = (
+                hasattr(signal, "SIGALRM") and threading.current_thread() is threading.main_thread()
+            )
             if use_alarm:
                 old_handler = signal.signal(signal.SIGALRM, timeout_handler)
                 signal.alarm(60)
