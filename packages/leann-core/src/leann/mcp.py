@@ -167,13 +167,16 @@ def handle_search(request_id, args):
 
     rc, stdout, stderr = _run_leann(
         "search",
-        index_name,
-        query,
         f"--top-k={top_k}",
         f"--complexity={complexity}",
         "--json",
         "--show-metadata",
         "--non-interactive",
+        # Everything after "--" is positional, so a query such as "--no-recompute" is not
+        # taken for an option.
+        "--",
+        index_name,
+        query,
     )
 
     if rc != 0:
