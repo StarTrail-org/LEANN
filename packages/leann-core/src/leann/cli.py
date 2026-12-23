@@ -3597,11 +3597,17 @@ Examples:
         if args.embedding_prompt_template:
             provider_options["prompt_template"] = args.embedding_prompt_template
 
+
         try:
             metadata_filters = parse_metadata_filters(getattr(args, "metadata_filters", None))
         except MetadataFilterError as e:
+            if json_mode:
+                print(f"Error: {e}", file=sys.stderr)
+                raise SystemExit(2)
+
             print(f"Error: {e}")
             return
+
 
         saved_fd = None
         if json_mode:
