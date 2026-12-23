@@ -98,6 +98,11 @@ def _fts5_cjk_ngrams(match: re.Match[str]) -> str:
     return f" {tokens} "
 
 
+def _fts5_cjk_text(text: str) -> str:
+    """Match query normalization before splitting Hangul syllables or voiced kana."""
+    return _CJK_RUN.sub(_fts5_cjk_ngrams, unicodedata.normalize("NFC", text))
+
+
 def _fts5_cjk_query(query: str) -> str:
     """Build a safe FTS5 query that requires every CJK bigram in each term."""
     # Compose accents before splitting so a combining mark cannot break a word in two.
@@ -466,7 +471,7 @@ class Fts5BM25Index(BM25Index):
                 (
                     (
                         d["id"],
-                        _CJK_RUN.sub(_fts5_cjk_ngrams, d.get("text", ""))
+                        _fts5_cjk_text(d.get("text", ""))
                         if self._cjk_ngrams
                         else d.get("text", ""),
                     )
@@ -489,7 +494,7 @@ class Fts5BM25Index(BM25Index):
                 (
                     (
                         d["id"],
-                        _CJK_RUN.sub(_fts5_cjk_ngrams, d.get("text", ""))
+                        _fts5_cjk_text(d.get("text", ""))
                         if self._cjk_ngrams
                         else d.get("text", ""),
                     )

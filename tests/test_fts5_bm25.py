@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import unicodedata
 from unittest.mock import Mock
 
 import numpy as np
@@ -35,6 +36,25 @@ def test_fts5_bm25_matches_decomposed_accents_after_reopen(tmp_path):
     try:
         for query in ("caféine", "cafe\u0301ine"):
             assert [result.id for result in reopened.search(query)] == ["word"]
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("term", ["데이터", "データ"])
+def test_fts5_bm25_indexes_decomposed_cjk_on_fit_and_update(tmp_path, term):
+    db_path = tmp_path / "passages.sqlite"
+    decomposed = unicodedata.normalize("NFD", term)
+    index = Fts5BM25Index(str(db_path))
+    index.fit([{"id": "initial", "text": decomposed}])
+    try:
+        index.update([], [{"id": "added", "text": decomposed}])
+    finally:
+        index.close()
+
+    reopened = Fts5BM25Index(str(db_path))
+    try:
+        for query in (term, decomposed):
+            assert {hit.id for hit in reopened.search(query)} == {"initial", "added"}
     finally:
         reopened.close()
 
