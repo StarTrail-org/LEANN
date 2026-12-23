@@ -7,7 +7,6 @@ vectors have small integer components, so every distance is exact whatever order
 
 import os
 import shutil
-import sys
 from pathlib import Path
 
 import msgpack
@@ -270,11 +269,6 @@ def test_a_search_session_embeds_fewer_passages_and_finds_the_same_results(
     assert _total_embedded(searcher_servers) < uncached_embedded
 
 
-@pytest.mark.skipif(
-    sys.platform in ("darwin", "win32"),
-    reason="On macOS and Windows runners the native ``index.add()`` call that ``update_index()`` "
-    "makes aborts inside the FAISS bindings, taking the whole pytest session with it.",
-)
 def test_an_update_through_the_cache_builds_the_same_graph_from_fewer_embeddings(
     tmp_path, searcher_servers, monkeypatch
 ):
