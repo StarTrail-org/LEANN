@@ -370,6 +370,7 @@ class PassageManager:
         if known is not None:
             return known
 
+        filters = self.filter_engine.prepare(metadata_filters)
         matching = set()
         for passage_file, offset_map in self.offset_maps.items():
             wanted = offset_map if among is None else [i for i in among if i in offset_map]
@@ -388,7 +389,7 @@ class PassageManager:
                         "text": passage.get("text", ""),
                         "metadata": passage.get("metadata", {}),
                     }
-                    if self.filter_engine._evaluate_filters(fields, metadata_filters):
+                    if self.filter_engine._evaluate_filters(fields, filters):
                         matching.add(passage_id)
         if among is None:
             logger.info(f"  🔍 {len(matching)} passages match the metadata filters")

@@ -1,5 +1,6 @@
 """Regression tests for comparisons of metadata stored as strings."""
 
+import random
 from decimal import Decimal
 
 from leann.metadata_filter import MetadataFilterEngine
@@ -106,6 +107,33 @@ def test_numeric_string_membership():
 
     matched = engine.apply_filters(results, {"chapter": {"not_in": [10]}})
     assert [r["id"] for r in matched] == ["other"]
+
+
+def test_membership_agrees_with_equality_for_every_value_of_a_list():
+    values = [
+        *(0, -0.0, 1, 1.0, 10, 0.1, 1e30, 10**30, 2**53, 2**53 + 1, float(2**53)),
+        *("0", "1", "1.0", " 1 ", "1_0", "1__0", "1e1", "0.1", "1e30", "1e999", str(2**53 + 1)),
+        *("0.1000000000000000055511151231257827021181583404541015625", "\u0661", "", "a", "A"),
+        *("inf", "Infinity", "-inf", "nan", "NaN", float("inf"), float("-inf"), float("nan")),
+        *(True, False, "True", Decimal("0.1"), Decimal("1.0"), Decimal("1e999"), Decimal("NaN")),
+        *("2024-01-01", "2024-1-1", [1, "2"], ["1", 2.0], (1.0, 2), [1], [], None),
+    ]
+    equal = MetadataFilterEngine()._values_equal
+
+    def check(field, candidates):
+        items = field if isinstance(field, (list, tuple)) else [field]
+        expected = any(equal(item, candidate) for item in items for candidate in candidates)
+        assert _matches({"v": field}, {"v": {"in": candidates}}) == expected, (field, candidates)
+        assert _matches({"v": field}, {"v": {"not_in": candidates}}) != expected
+
+    fields = [value for value in values if value is not None]
+    for field in [*fields, [[1, 2]], ["a", None]]:
+        for candidate in values:
+            check(field, [candidate])
+    rng = random.Random(0)
+    for _ in range(2000):
+        field = rng.choice(fields) if rng.random() < 0.5 else rng.sample(values, 3)
+        check(field, rng.sample(values, 4))
 
 
 def test_numeric_string_equality_keeps_large_integer_precision():

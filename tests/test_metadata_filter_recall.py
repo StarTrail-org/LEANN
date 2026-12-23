@@ -20,6 +20,8 @@ import pytest
 
 pytest.importorskip("leann_backend_hnsw")
 
+from leann.metadata_filter import MetadataFilterEngine
+
 FILES, PER_FILE = 20, 100
 N = FILES * PER_FILE
 IDS = [f"doc-{i * 7 % N}" for i in range(N)]  # neither sequential nor equal to the labels
@@ -420,6 +422,30 @@ def test_another_filter_on_the_same_searcher_is_evaluated_again(stored):
     assert stored.passage_manager.matching_ids({"file": {"==": True}}) is not ones
     filters["file"]["=="] = 12
     assert stored.search("q", metadata_filters=filters) == first
+
+
+@pytest.mark.parametrize("operator", ["in", "not_in"])
+def test_a_long_list_is_not_compared_value_by_value(stored, checked, monkeypatch, operator):
+    ranking = _exact("cosine", {"file": {">=": 0}}, N)
+    ids = [passage_id for passage_id, _ in ranking]
+    values = {"in": [*range(N), ids[-1]], "not_in": ids[:-1]}[operator]
+    read, as_decimal = [], MetadataFilterEngine._as_decimal
+    monkeypatch.setattr(
+        MetadataFilterEngine,
+        "_as_decimal",
+        staticmethod(lambda value: read.append(value) or as_decimal(value)),
+    )
+
+    filters = {"id": {operator: values}}
+    _same(stored.search("q", top_k=1, metadata_filters=filters), ranking[-1:])
+    assert checked == [64, None]
+    assert len(read) < 10 * N  # not 64 * N, let alone N * N
+
+    read.clear()
+    results = [{"id": passage_id} for passage_id in IDS]
+    engine = stored.passage_manager.filter_engine
+    assert engine.apply_filters(results, filters) == [{"id": ids[-1]}]
+    assert len(read) < 10 * N
 
 
 def test_matches_in_every_passage_file_are_found(tmp_path):
