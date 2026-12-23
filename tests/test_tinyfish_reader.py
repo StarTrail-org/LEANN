@@ -24,6 +24,7 @@ def install_server(
         requests.append(request)
         assert request.headers["X-API-Key"] == "test-key"
         assert request.headers["X-TF-Client-Name"] == "LEANN"
+        assert request.headers["User-Agent"] == reader.USER_AGENT
         assert "authorization" not in request.headers
         if request.url.host == "api.search.tinyfish.ai":
             assert request.method == "GET"
@@ -69,7 +70,10 @@ def test_search_fetch_real_transport(monkeypatch, caplog):
             second,
             row("https://x.io"),
         ],
-        results=[{"url": first["url"], "title": "Page title", "text": "# Page\n\nText"}],
+        results=[
+            {"url": first["url"], "title": "Page title", "text": "# Page\n\nText"},
+            {"url": "https://unrequested.example/", "title": "Stray", "text": "Not asked for"},
+        ],
         errors=[{"url": second["url"], "error": "bot_blocked"}],
     )
     documents = asyncio.run(reader.TinyFishReader().read_web_data("research web sources", 2, True))
@@ -83,6 +87,7 @@ def test_search_fetch_real_transport(monkeypatch, caplog):
     assert documents[1]["text"] == "Kept snippet"
     assert documents[1]["metadata"]["title"] == "A source"
     assert "(bot_blocked); keeping its snippet" in caplog.text
+    assert "unrequested" not in str(documents)
 
 
 def test_search_only_skips_blank_snippets(monkeypatch):
@@ -114,6 +119,63 @@ def test_failed_fetch_request_keeps_snippets(monkeypatch, caplog):
     assert "HTTP 429): slow down; keeping the search snippets" in caplog.text
 
 
+def install_split(monkeypatch, fetch_handler):
+    """Answer search normally and hand fetch requests to fetch_handler."""
+    rows = [row("https://example.com/one", "First"), row("https://example.com/two")]
+    calls = []
+
+    async def handle(request):
+        calls.append(request)
+        if request.url.host == "api.search.tinyfish.ai":
+            return httpx.Response(200, json={"results": rows})
+        return await fetch_handler(request)
+
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(
+        reader.httpx,
+        "AsyncClient",
+        lambda **kwargs: client_class(transport=httpx.MockTransport(handle), **kwargs),
+    )
+    return calls
+
+
+def test_fetch_transport_error_keeps_snippets_without_the_key(monkeypatch, caplog):
+    async def refuse(request):
+        raise httpx.ConnectError("connect failed test-key", request=request)
+
+    install_split(monkeypatch, refuse)
+    documents = asyncio.run(reader.TinyFishReader().read_web_data("sources", 2, True))
+    assert [document["text"] for document in documents] == ["First", "Search snippet"]
+    assert "ConnectError; keeping the search snippets" in caplog.text
+    assert "test-key" not in caplog.text
+
+
+def test_slow_fetch_ends_before_the_deadline_and_keeps_snippets(monkeypatch, caplog):
+    seen = {}
+
+    async def stall(request):
+        seen["per_url"] = json.loads(request.content)["per_url_timeout_ms"]
+        await asyncio.sleep(30)
+
+    install_split(monkeypatch, stall)
+    documents = asyncio.run(reader.TinyFishReader(timeout=2).read_web_data("sources", 2, True))
+    assert [document["text"] for document in documents] == ["First", "Search snippet"]
+    assert "timed out; keeping the search snippets" in caplog.text
+    assert 0 < seen["per_url"] <= 1000
+
+
+def test_no_time_left_skips_the_fetch(monkeypatch, caplog):
+    async def unexpected(request):
+        raise AssertionError("fetch should not be sent")
+
+    calls = install_split(monkeypatch, unexpected)
+    monkeypatch.setattr(reader, "FETCH_MARGIN", 5.0)
+    documents = asyncio.run(reader.TinyFishReader(timeout=2).read_web_data("sources", 2, True))
+    assert len(calls) == 1
+    assert [document["text"] for document in documents] == ["First", "Search snippet"]
+    assert "No time left to fetch" in caplog.text
+
+
 def test_empty_search_does_not_fetch(monkeypatch):
     requests = install_server(monkeypatch, [])
     assert asyncio.run(reader.TinyFishReader().read_web_data("sources", fetch=True)) == []
@@ -132,7 +194,7 @@ def test_error_message_is_surfaced_without_the_key(monkeypatch):
     [
         (401, "invalid API key"),
         (402, "no credits left"),
-        (403, "request refused"),
+        (403, "request forbidden by the upstream"),
         (429, "rate limited"),
     ],
 )

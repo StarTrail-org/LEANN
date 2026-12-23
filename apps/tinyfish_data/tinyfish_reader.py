@@ -11,18 +11,21 @@ import httpx
 logger = logging.getLogger(__name__)
 SEARCH_URL = "https://api.search.tinyfish.ai"
 FETCH_URL = "https://api.fetch.tinyfish.ai"
-# A fixed name with no user data, so TinyFish can tell this traffic apart.
+USER_AGENT = "LEANN-TinyFish/0.1 (https://github.com/StarTrail-org/LEANN)"
+# Optional TinyFish header; a fixed name with no user data.
 CLIENT_NAME = "LEANN"
 ERRORS = {
     401: "invalid API key",
     402: "no credits left on the account",
-    403: "request refused",
+    403: "request forbidden by the upstream service",
     429: "rate limited",
 }
 MAX_QUERY_CHARS = 2000
 MAX_RESULTS = 10  # TinyFetch takes at most 10 URLs per request.
 # Below TinyFetch's 110 s per-URL ceiling, so a slow page fails alone.
 PER_URL_TIMEOUT_MS = 45_000
+# Fetch stops this long before the overall deadline, keeping the snippets.
+FETCH_MARGIN = 1.0
 _HEADER_SAFE = re.compile(r"[!-~]+")
 
 
@@ -69,8 +72,9 @@ class TinyFishReader:
         """Return text/metadata documents for 1-10 search results.
 
         With fetch enabled, the selected URLs are fetched as Markdown in one
-        TinyFetch request. A page that is not fetched, or a failed fetch
-        request, keeps its search snippet and emits a warning. Search and
+        TinyFetch request that ends before the overall timeout. A page that is
+        not fetched, or a failed or timed-out fetch request, keeps its search
+        snippet and emits a warning. Search and
         transport failures of the search itself propagate; the reader does not
         retry. The timeout bounds the entire operation.
         """
@@ -83,7 +87,12 @@ class TinyFishReader:
         return await asyncio.wait_for(self._read(query, max_results, fetch), timeout=self.timeout)
 
     async def _read(self, query: str, max_results: int, fetch: bool) -> list[dict[str, Any]]:
-        headers = {"X-API-Key": self.api_key, "X-TF-Client-Name": CLIENT_NAME}
+        deadline = asyncio.get_running_loop().time() + self.timeout
+        headers = {
+            "X-API-Key": self.api_key,
+            "X-TF-Client-Name": CLIENT_NAME,
+            "User-Agent": USER_AGENT,
+        }
         async with httpx.AsyncClient(headers=headers, timeout=self.timeout) as client:
             response = await client.get(SEARCH_URL, params={"query": query})
             search = _check(response, "search", self.api_key)
@@ -100,7 +109,8 @@ class TinyFishReader:
                     break
             pages: dict[str, dict[str, Any]] = {}
             if fetch and selected:
-                pages = await self._fetch(client, list(selected), self.api_key)
+                budget = deadline - asyncio.get_running_loop().time() - FETCH_MARGIN
+                pages = await self._fetch(client, list(selected), self.api_key, budget)
         documents = []
         for url, row in selected.items():
             page = pages.get(url, {})
@@ -118,15 +128,27 @@ class TinyFishReader:
 
     @staticmethod
     async def _fetch(
-        client: httpx.AsyncClient, urls: list[str], api_key: str
+        client: httpx.AsyncClient, urls: list[str], api_key: str, budget: float
     ) -> dict[str, dict[str, Any]]:
         """Fetch the URLs in one request; pages that fail are logged and left out."""
         pages: dict[str, dict[str, Any]] = {}
+        if budget <= 0:
+            logger.warning("No time left to fetch pages; keeping the search snippets")
+            return pages
+        per_url_ms = max(1, min(PER_URL_TIMEOUT_MS, int(budget * 1000)))
+        body = {"urls": urls, "format": "markdown", "per_url_timeout_ms": per_url_ms}
         try:
-            body = {"urls": urls, "format": "markdown", "per_url_timeout_ms": PER_URL_TIMEOUT_MS}
-            results = _check(await client.post(FETCH_URL, json=body), "fetch", api_key)
+            response = await asyncio.wait_for(
+                client.post(FETCH_URL, json=body, timeout=budget), timeout=budget
+            )
+            results = _check(response, "fetch", api_key)
+        except asyncio.TimeoutError:
+            logger.warning("TinyFish fetch timed out; keeping the search snippets")
+            return pages
         except (httpx.HTTPError, RuntimeError) as error:
-            logger.warning("%s; keeping the search snippets", error)
+            # httpx errors can quote the request; log the type, not the text.
+            reason = str(error) if isinstance(error, RuntimeError) else type(error).__name__
+            logger.warning("%s; keeping the search snippets", reason)
             return pages
         for result in results.get("results") or []:
             if not isinstance(result, dict) or result.get("url") not in urls:

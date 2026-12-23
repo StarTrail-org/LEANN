@@ -2,7 +2,7 @@
 
 Use the opt-in reader to search the web and save source-attributed Markdown for
 LEANN's document ingestion. [TinySearch](https://docs.tinyfish.ai/tinysearch)
-is TinyFish's web search API for agents; with `--fetch`, the reader also reads
+is a web search API from TinyFish; with `--fetch`, the reader also reads
 the result pages as Markdown with [TinyFetch](https://docs.tinyfish.ai/tinyfetch)
 in a single request, so LEANN indexes whole pages instead of search snippets.
 Both use the same TinyFish API key (create one at
@@ -13,9 +13,9 @@ source, unlike LEANN's local retrieval. Avoid including private data in your
 search. No location or language is sent, so results use TinySearch's
 US/English default. No existing LEANN application or provider default changes.
 
-Requests carry a fixed `X-TF-Client-Name: LEANN` header. It holds no user data
-and is not required by the API; TinyFish uses it to tell integration traffic
-apart.
+Requests carry a `User-Agent` naming this reader and a fixed
+`X-TF-Client-Name: LEANN` header. Neither holds user data, and the API works
+without the second one.
 
 ## Install and export
 
@@ -36,7 +36,9 @@ Add `--fetch` to read the selected result pages as Markdown. This uses
 `https://api.search.tinyfish.ai` and `https://api.fetch.tinyfish.ai`. All
 selected URLs go in one fetch request, with a 45 second limit per page. A page
 that fails or comes back empty keeps its search snippet, and the warning names
-the reason. If the fetch request itself fails, every page keeps its snippet.
+the reason. If the fetch request itself fails, or would run past the overall
+timeout, every page keeps its snippet. Fetching is a separate request, rather
+than TinySearch's own `fetch` option, so that only the kept results are read.
 TinySearch has no count parameter, so `--max-results` (1-10, default 5) cuts
 the returned list. Queries are limited to 2000 characters. `--timeout` bounds
 the entire operation (150 seconds by default).
