@@ -4,8 +4,13 @@ import asyncio
 import importlib
 import json
 import sys
+from pathlib import Path
 
 import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 # The opt-in reader has its own installation; do not add its requirements to
 # collection of LEANN's ordinary test suite.
