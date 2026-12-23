@@ -26,7 +26,7 @@ class WebSearcher:
         headers = {"X-API-KEY": self.api_key, "Content-Type": "application/json"}
 
         try:
-            response = requests.request("POST", url, headers=headers, data=payload)
+            response = requests.request("POST", url, headers=headers, data=payload, timeout=8)
             response.raise_for_status()
             data = response.json()
 
@@ -57,7 +57,7 @@ class WebSearcher:
 
         try:
             logger.info(f"Fetching content from: {url}")
-            response = requests.get(jina_url, headers=headers)
+            response = requests.get(jina_url, headers=headers, timeout=(5, 30))
             response.raise_for_status()
             return response.text
         except Exception as e:

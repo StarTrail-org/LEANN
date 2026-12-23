@@ -263,9 +263,8 @@ class FileSynchronizer:
                 continue
             # A file named on its own is judged by its own name, not by its
             # ancestors: pointing at a directory already overrides their hidden-ness.
+            # It also needs no listed extension: load_documents() reads any named file.
             if not self.include_hidden and path.name.startswith("."):
-                continue
-            if not _extension_allowed(path, self.include_extensions):
                 continue
             paths.append(str(path))
         return sorted(set(paths))
