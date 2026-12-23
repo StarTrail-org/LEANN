@@ -158,10 +158,22 @@ def test_slow_fetch_ends_before_the_deadline_and_keeps_snippets(monkeypatch, cap
         await asyncio.sleep(30)
 
     install_split(monkeypatch, stall)
-    documents = asyncio.run(reader.TinyFishReader(timeout=2).read_web_data("sources", 2, True))
+    documents = asyncio.run(reader.TinyFishReader(timeout=5).read_web_data("sources", 2, True))
     assert [document["text"] for document in documents] == ["First", "Search snippet"]
     assert "timed out; keeping the search snippets" in caplog.text
-    assert 0 < seen["per_url"] <= 1000
+    assert 1000 <= seen["per_url"] <= 2000
+
+
+def test_a_page_answering_at_its_limit_arrives_in_time(monkeypatch):
+    async def at_limit(request):
+        payload = json.loads(request.content)
+        await asyncio.sleep(payload["per_url_timeout_ms"] / 1000 + 0.1)
+        page = {"url": payload["urls"][0], "title": "Full", "text": "Full page"}
+        return httpx.Response(200, json={"results": [page], "errors": []})
+
+    install_split(monkeypatch, at_limit)
+    documents = asyncio.run(reader.TinyFishReader(timeout=5).read_web_data("sources", 2, True))
+    assert [document["text"] for document in documents] == ["Full page", "Search snippet"]
 
 
 def test_no_time_left_skips_the_fetch(monkeypatch, caplog):

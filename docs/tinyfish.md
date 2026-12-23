@@ -34,7 +34,8 @@ export TINYFISH_API_KEY=...
 
 Add `--fetch` to read the selected result pages as Markdown. This uses
 `https://api.search.tinyfish.ai` and `https://api.fetch.tinyfish.ai`. All
-selected URLs go in one fetch request, with a 45 second limit per page. A page
+selected URLs go in one fetch request, with a 45 second limit per page (less when
+less of `--timeout` remains). A page
 that fails or comes back empty keeps its search snippet, and the warning names
 the reason. If the fetch request itself fails, or would run past the overall
 timeout, every page keeps its snippet. Fetching is a separate request, rather

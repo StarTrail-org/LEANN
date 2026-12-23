@@ -26,6 +26,8 @@ MAX_RESULTS = 10  # TinyFetch takes at most 10 URLs per request.
 PER_URL_TIMEOUT_MS = 45_000
 # Fetch stops this long before the overall deadline, keeping the snippets.
 FETCH_MARGIN = 1.0
+# Seconds left for TinyFetch to answer after its per-URL limit runs out.
+FETCH_HEADROOM = 2.0
 _HEADER_SAFE = re.compile(r"[!-~]+")
 
 
@@ -74,9 +76,9 @@ class TinyFishReader:
         With fetch enabled, the selected URLs are fetched as Markdown in one
         TinyFetch request that ends before the overall timeout. A page that is
         not fetched, or a failed or timed-out fetch request, keeps its search
-        snippet and emits a warning. Search and
-        transport failures of the search itself propagate; the reader does not
-        retry. The timeout bounds the entire operation.
+        snippet and emits a warning. Search errors propagate; the reader does
+        not retry. The timeout bounds the entire operation, so a timeout of a
+        few seconds leaves no time to fetch.
         """
         if not query.strip():
             raise ValueError("A nonempty search query is required")
@@ -132,10 +134,10 @@ class TinyFishReader:
     ) -> dict[str, dict[str, Any]]:
         """Fetch the URLs in one request; pages that fail are logged and left out."""
         pages: dict[str, dict[str, Any]] = {}
-        if budget <= 0:
+        per_url_ms = min(PER_URL_TIMEOUT_MS, int((budget - FETCH_HEADROOM) * 1000))
+        if per_url_ms < 1000:
             logger.warning("No time left to fetch pages; keeping the search snippets")
             return pages
-        per_url_ms = max(1, min(PER_URL_TIMEOUT_MS, int(budget * 1000)))
         body = {"urls": urls, "format": "markdown", "per_url_timeout_ms": per_url_ms}
         try:
             response = await asyncio.wait_for(
@@ -163,6 +165,6 @@ class TinyFishReader:
         }
         for url in urls:
             if url not in pages:
-                reason = reasons.get(url) or "no result"
+                reason = str(reasons.get(url) or "no result").replace(api_key, "[REDACTED]")
                 logger.warning("Fetch failed for %s (%s); keeping its snippet", url, reason)
         return pages
