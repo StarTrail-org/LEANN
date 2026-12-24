@@ -16,6 +16,8 @@ import numpy as np
 import zmq
 from leann.embedding_server_endpoint import bind_zmq_embedding_socket
 
+from .diskann_backend import load_id_map, map_label
+
 # Set up logging based on environment variable
 LOG_LEVEL = os.getenv("LEANN_LOG_LEVEL", "WARNING").upper()
 logger = logging.getLogger(__name__)
@@ -111,6 +113,8 @@ def create_diskann_embedding_server(
     passages = PassageManager(meta["passage_sources"], metadata_file_path=passages_file)
     logger.info(f"Loaded PassageManager with {len(passages)} passages from metadata")
 
+    id_map = load_id_map(Path(passages_file.removesuffix(".meta.json")))
+
     # Import protobuf after ensuring the path is correct
     try:
         from . import embedding_pb2
@@ -190,7 +194,7 @@ def create_diskann_embedding_server(
                 if not is_text_request:
                     for nid in node_ids:
                         try:
-                            passage_data = passages.get_passage(str(nid))
+                            passage_data = passages.get_passage(map_label(id_map, nid))
                             txt = passage_data["text"]
                             if not txt:
                                 raise RuntimeError(f"FATAL: Empty text for passage ID {nid}")
@@ -296,7 +300,7 @@ def create_diskann_embedding_server(
                         # Look up texts by node IDs
                         for nid in node_ids:
                             try:
-                                passage_data = passages.get_passage(str(nid))
+                                passage_data = passages.get_passage(map_label(id_map, nid))
                                 txt = passage_data["text"]
                                 if not txt:
                                     raise RuntimeError(f"FATAL: Empty text for passage ID {nid}")
