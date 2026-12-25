@@ -188,6 +188,13 @@ unresolved-import = "ignore"  # Many optional dependencies
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Tests import from apps/ (e.g. apps.email_data.LEANN_email_reader), which only
+# resolves when the repo root is on sys.path. The `pytest` console script does
+# not put it there -- only `python -m pytest` does -- so without this, collection
+# of tests/test_emlx_reader.py fails with "No module named 'apps'". It happened
+# to work on macOS and Windows runners through an editable-install side effect
+# and broke on every Linux runner. Mirrors [tool.ty.environment] extra-paths.
+pythonpath = ["."]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
