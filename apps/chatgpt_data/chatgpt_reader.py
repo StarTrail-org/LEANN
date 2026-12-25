@@ -4,7 +4,9 @@ ChatGPT export data reader.
 Reads and processes ChatGPT export data from chat.html files.
 """
 
+import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from zipfile import ZipFile
@@ -80,6 +82,10 @@ class ChatGPTReader(BaseReader):
         Returns:
             List of conversation dictionaries
         """
+        conversations = self._parse_embedded_json(html_content)
+        if conversations is not None:
+            return conversations
+
         soup = BeautifulSoup(html_content, "html.parser")
         conversations = []
 
@@ -111,6 +117,86 @@ class ChatGPTReader(BaseReader):
                 )
 
         return conversations
+
+    def _parse_embedded_json(self, html_content: str) -> list[dict] | None:
+        """
+        Read the conversations an official export keeps in a script as `var jsonData = [...]`.
+
+        The page's own script renders them in the browser, so the HTML itself has no messages.
+
+        Args:
+            html_content: HTML content from ChatGPT export
+
+        Returns:
+            List of conversation dictionaries, or None if the page has no such data
+        """
+        match = re.search(r"^\s*var\s+jsonData\s*=\s*(?=\[)", html_content, re.MULTILINE)
+        if not match:
+            return None
+        try:
+            data, _ = json.JSONDecoder().raw_decode(html_content, match.end())
+        except ValueError as e:
+            print(f"Error decoding the conversations in the HTML: {e}")
+            return None
+
+        conversations = []
+        for item in data:
+            if not isinstance(item, dict) or not isinstance(item.get("mapping"), dict):
+                continue
+
+            # Edits and regenerated answers branch the tree. Like the page, follow the parents
+            # from the current node, which gives the branch the user last saw. Popping each node
+            # ends the walk if a damaged export links in a circle.
+            mapping = item["mapping"]
+            messages = []
+            node = mapping.pop(item.get("current_node"), None)
+            while node:
+                message = self._extract_message_from_node(node)
+                if message:
+                    messages.append(message)
+                node = mapping.pop(node.get("parent"), None)
+
+            if messages:
+                conversations.append(
+                    {
+                        "title": item.get("title") or "ChatGPT Conversation",
+                        "messages": messages[::-1],
+                        "timestamp": self._format_epoch(item.get("create_time")),
+                    }
+                )
+        return conversations
+
+    def _extract_message_from_node(self, node: dict) -> dict | None:
+        """Extract a user or assistant text message from a node of the exported tree."""
+        message = node.get("message") or {}
+        role = (message.get("author") or {}).get("role")
+        content = message.get("content") or {}
+        # Leave out system prompts, tool calls and tool output
+        if role not in ("user", "assistant") or content.get("content_type") not in (
+            "text",
+            "multimodal_text",
+        ):
+            return None
+        if message.get("recipient") not in (None, "all"):
+            return None
+
+        # Images and other attachments are dicts among the text parts
+        parts = [part for part in content.get("parts") or [] if isinstance(part, str)]
+        text = "\n".join(parts).strip()
+        if not text:
+            return None
+        return {
+            "role": role,
+            "content": text,
+            "timestamp": self._format_epoch(message.get("create_time")),
+        }
+
+    @staticmethod
+    def _format_epoch(seconds: float | None) -> str | None:
+        """Convert the export's Unix time to an ISO 8601 string."""
+        if not seconds:
+            return None
+        return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="seconds")
 
     def _extract_conversation_from_container(self, container) -> dict | None:
         """
