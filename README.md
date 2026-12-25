@@ -324,6 +324,7 @@ Below is a list of base URLs for common providers to get you started.
 | **Zhipu (BigModel)** | `https://open.bigmodel.cn/api/paas/v4/`                |
 | **Mistral AI** | `https://api.mistral.ai/v1`                                |
 | **Anthropic** | `https://api.anthropic.com/v1`                             |
+| **MartLLM** | `https://api.martllm.com/v1`                               |
 | **Jina AI** (Embeddings) | `https://api.jina.ai/v1`                         |
 
 > **💡 Tip: Separate Embedding Provider**
@@ -336,6 +337,21 @@ Below is a list of base URLs for common providers to get you started.
 >   --embedding-api-base https://api.jina.ai/v1 \
 >   --embedding-api-key $JINA_API_KEY
 > ```
+
+> **MartLLM:** one key covers chat and embedding models, both through the `openai` mode. Model ids use the `maker/model` form; `https://api.martllm.com/v1/models` lists the chat models and `https://api.martllm.com/v1/models?type=embedding` the embedding models. For example:
+> ```bash
+> leann build my-index --docs ./docs \
+>   --embedding-mode openai \
+>   --embedding-model baai/bge-m3 \
+>   --embedding-api-base https://api.martllm.com/v1 \
+>   --embedding-api-key $MARTLLM_API_KEY
+>
+> leann ask my-index --llm openai \
+>   --model deepseek/deepseek-v4-pro \
+>   --api-base https://api.martllm.com/v1 \
+>   --api-key $MARTLLM_API_KEY
+> ```
+> Create a key at [martllm.com](https://martllm.com/signup?ref=agent:leann&next=/dashboard/keys).
 
 If your provider isn't on this list, don't worry! Check their documentation for an OpenAI-compatible endpoint—chances are, it's OpenAI Compatible too!
 
