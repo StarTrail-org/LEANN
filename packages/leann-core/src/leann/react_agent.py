@@ -22,6 +22,9 @@ from .web_search import WebSearcher
 
 logger = logging.getLogger(__name__)
 
+# The start of a tool call, whether or not its arguments can be parsed.
+_TOOL_CALL = re.compile(r"\W*(?:web_search|leann_search|visit_page|search)\b", re.IGNORECASE)
+
 
 def _find_react_field(response: str) -> re.Match[str] | None:
     """Prefer the first protocol line, but also accept single-line model replies."""
@@ -142,7 +145,8 @@ class ReActAgent:
         Returns:
             (thought, action) where action is a prefixed string like
             "leann_search:query", "web_search:query", "visit_page:url",
-            or None if the agent wants to give a final answer.
+            or None if the agent wants to give a final answer or the action
+            could not be read.
         """
         field = _find_react_field(response)
         preamble = response[: field.start()] if field else response
@@ -169,6 +173,17 @@ class ReActAgent:
                 action = f"leann_search:{match.group(2)}"
 
         return thought, action
+
+    def _unparsed_action_observation(self) -> str:
+        """Tell the LLM which action formats can be read."""
+        formats = ['Action: leann_search("your query")']
+        if self.web_search_available:
+            formats += ['Action: web_search("your query")', 'Action: visit_page("url")']
+        formats.append("Action: Final Answer: [your answer]")
+        return (
+            "Your last action could not be read, so nothing was run. Write it on one line, "
+            "with a single quoted argument, in one of these formats:\n" + "\n".join(formats)
+        )
 
     def search(self, query: str, top_k: int = 5) -> list[SearchResult]:
         """Perform a local search and return results."""
@@ -210,6 +225,17 @@ class ReActAgent:
 
             if action is None:
                 field = _find_react_field(response)
+                if (
+                    field
+                    and field.group(1) == "Action:"
+                    and _TOOL_CALL.match(response, field.end())
+                ):
+                    # The model asked for a tool but the call could not be read. The
+                    # text before it is reasoning, not an answer, so let it try again.
+                    logger.warning("Could not parse the action, asking the LLM to retry")
+                    previous_observations.append(self._unparsed_action_observation())
+                    continue
+
                 if field and field.group(1) != "Action:":
                     final_answer = response[field.end() :].strip()
                 else:
