@@ -81,7 +81,15 @@ def test_apps_imessage_cocoa_timestamp_uses_utc_epoch(monkeypatch):
         monkeypatch.setenv("TZ", "America/New_York")
         time.tzset()
     try:
-        assert reader._convert_cocoa_timestamp(cocoa_ns) == "2020-07-01 20:00:00"
+        # Derive the expectation instead of hard-coding the America/New_York
+        # rendering: time.tzset() does not exist on Windows, so TZ never takes
+        # effect there and the reader renders in the runner's own UTC. The
+        # hard-coded "2020-07-01 20:00:00" therefore failed on every Windows job
+        # as soon as the suite could be collected at all.
+        expected = datetime.fromtimestamp(
+            datetime(2020, 7, 2, tzinfo=timezone.utc).timestamp()
+        ).strftime("%Y-%m-%d %H:%M:%S")
+        assert reader._convert_cocoa_timestamp(cocoa_ns) == expected
     finally:
         if hasattr(time, "tzset"):
             monkeypatch.undo()
