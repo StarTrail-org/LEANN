@@ -5,7 +5,7 @@ Reads and processes iMessage conversation data from the macOS Messages database.
 """
 
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -40,27 +40,27 @@ class IMessageReader(BaseReader):
         home = Path.home()
         return home / "Library" / "Messages" / "chat.db"
 
-    def _convert_cocoa_timestamp(self, cocoa_timestamp: int) -> str:
+    def _convert_cocoa_timestamp(self, cocoa_timestamp: int | None) -> str:
         """
         Convert Cocoa timestamp to readable format.
 
         Args:
-            cocoa_timestamp: Timestamp in Cocoa format (nanoseconds since 2001-01-01)
+            cocoa_timestamp: Timestamp in Cocoa format (nanoseconds since 2001-01-01 UTC)
 
         Returns:
             Formatted timestamp string
         """
-        if cocoa_timestamp == 0:
+        if not cocoa_timestamp:
             return "Unknown"
 
         try:
             # Cocoa timestamp is nanoseconds since 2001-01-01 00:00:00 UTC
             # Convert to seconds and add to Unix epoch
-            cocoa_epoch = datetime(2001, 1, 1)
+            cocoa_epoch = datetime(2001, 1, 1, tzinfo=timezone.utc)
             unix_timestamp = cocoa_timestamp / 1_000_000_000  # Convert nanoseconds to seconds
             message_time = cocoa_epoch.timestamp() + unix_timestamp
             return datetime.fromtimestamp(message_time).strftime("%Y-%m-%d %H:%M:%S")
-        except (ValueError, OSError):
+        except (TypeError, ValueError, OSError):
             return "Unknown"
 
     def _get_contact_name(self, handle_id: str) -> str:

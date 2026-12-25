@@ -46,6 +46,43 @@ def test_quiet_mode_drops_native_output_but_keeps_logged_warnings():
     assert "Logging error" not in result.stderr
 
 
+# dill adds this kind of handler, whose stream is always the current sys.stderr. torch imports
+# dill when it is installed, so the CLI meets the handler without importing dill itself.
+FOLLOWING_HANDLER_SCRIPT = textwrap.dedent(
+    """
+    import logging
+    import sys
+
+    from leann.cli import suppress_cpp_output
+
+    logger = logging.getLogger("dill")
+    logger.addHandler(logging._StderrHandler(logging.WARNING))
+    logger.propagate = False
+    before = sys.stdout, sys.stderr
+
+    with suppress_cpp_output(True):
+        logger.warning("inside quiet mode")
+    assert (sys.stdout, sys.stderr) == before
+    logger.warning("after quiet mode")
+    print("command output")
+    """
+)
+
+
+def test_quiet_mode_ends_cleanly_with_a_handler_that_follows_sys_stderr():
+    result = subprocess.run(
+        [sys.executable, "-c", FOLLOWING_HANDLER_SCRIPT],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "command output"
+    assert "inside quiet mode" in result.stderr
+    assert "after quiet mode" in result.stderr
+
+
 def test_ask_leaves_recompute_to_the_searcher(monkeypatch):
     # ask() used to pass recompute_embeddings=True to every search, which is the
     # deprecated per-call override, so each question logged a deprecation warning.

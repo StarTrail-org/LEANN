@@ -7,7 +7,6 @@ distance reply does not come. A warmed-up server loads its model before it binds
 
 import json
 import os
-import sys
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -33,11 +32,6 @@ def _builder() -> LeannBuilder:
     return LeannBuilder(backend_name="hnsw", dimensions=4, is_compact=False, is_recompute=True)
 
 
-@pytest.mark.skipif(
-    sys.platform in ("darwin", "win32"),
-    reason="On macOS and Windows runners the native ``index.add()`` call that ``update_index()`` "
-    "makes aborts inside the FAISS bindings, taking the whole pytest session with it.",
-)
 def test_update_index_server_loads_its_model_before_index_add(tmp_path, monkeypatch):
     support = str(Path(__file__).resolve().parent / "support")
     existing = os.environ.get("PYTHONPATH", "")
