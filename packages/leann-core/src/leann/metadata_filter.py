@@ -235,6 +235,9 @@ class MetadataFilterEngine:
             Result of comparison
         """
         try:
+            if self._has_underscore(field_value) or self._has_underscore(expected_value):
+                return compare_func(str(field_value), str(expected_value))
+
             both_strings = isinstance(field_value, str) and isinstance(expected_value, str)
             mixed_integer = (isinstance(field_value, str) and isinstance(expected_value, int)) or (
                 isinstance(field_value, int) and isinstance(expected_value, str)
@@ -360,8 +363,20 @@ class MetadataFilterEngine:
             # int/float comparison) say 1e30 > 10**30.
             return Decimal(value)
         if isinstance(value, str):
+            if MetadataFilterEngine._has_underscore(value):
+                return None
             try:
                 return Decimal(value)
             except InvalidOperation:
                 return None
         return None
+
+    @staticmethod
+    def _has_underscore(value: Any) -> bool:
+        """
+        Whether a value is a string with an underscore, which is never read as a number.
+
+        Decimal() and float() skip underscores, so the distinct labels "1_12" and
+        "11_2" would both read as 112.
+        """
+        return isinstance(value, str) and "_" in value
