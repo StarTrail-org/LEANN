@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import io
 import json
 import subprocess
 import sys
@@ -419,6 +420,11 @@ def main():
     )
     cli_args = parser.parse_args()
     _base_dir = cli_args.base_dir
+
+    # MCP messages are UTF-8, but before Python 3.15 Windows decodes piped stdin with the
+    # ANSI code page (cp1252, GBK, ...), which garbles non-ASCII queries and index names.
+    if isinstance(sys.stdin, io.TextIOWrapper):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
 
     for line in sys.stdin:
         try:
