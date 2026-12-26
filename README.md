@@ -940,6 +940,10 @@ Once your iMessage conversations are indexed, you can search with queries like:
 
 ### MCP Integration: RAG on Live Data from Any Platform
 
+**Web documents:** [Filter Context.dev results by domain, language and date](docs/contextdev.md)
+with `python -m apps.contextdev_data`. Export summaries to Markdown for `leann build`
+using `CONTEXT_DEV_API_KEY`.
+
 **Web documents:** [Search and fetch with Parallel Search MCP](docs/parallel-mcp.md)
 without an API key: `python -m apps.parallel_rag` searches, indexes, and answers in one
 command, or export Markdown for `leann build`.
