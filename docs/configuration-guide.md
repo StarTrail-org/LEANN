@@ -152,6 +152,16 @@ leann ask my-notes \
   --api-base http://localhost:8000/v1 \
   --api-key local
 
+# Query a local dory2-metal server (Apple Silicon)
+# Start it first: dory serve --think-limit 500
+# (LEANN allows 1000 tokens per answer; the limit keeps the model from spending them all on thinking)
+# --model dory2-4b-k1 is faster: one loop of the model per token instead of four
+leann ask my-notes \
+  --llm openai \
+  --model dory2-4b \
+  --api-base http://localhost:8427/v1 \
+  --api-key local
+
 # Query an Ollama instance running on another box
 leann ask my-notes \
   --llm ollama \
