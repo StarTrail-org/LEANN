@@ -42,7 +42,8 @@ def test_search_query_reaches_the_cli_unchanged(monkeypatch):
 
     mcp.main()
 
-    assert calls[0][:3] == ("search", "docs", query)
+    assert calls[0][0] == "search"
+    assert calls[0][-2:] == ("docs", query)
 
 
 def test_status_finds_a_non_ascii_index_under_a_legacy_code_page(tmp_path):
