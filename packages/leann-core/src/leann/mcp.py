@@ -241,24 +241,23 @@ def handle_build(request_id, args):
     # updates use the same ones (avoids mismatch with the defaults: the CLI cannot add to
     # an index built with another backend).
     backend = args.get("backend_name")
-    if index_name:
-        import json as _json
-
-        meta_path = _working_dir() / ".leann" / "indexes" / index_name / "documents.leann.meta.json"
-        if meta_path.exists():
-            try:
-                with open(meta_path, encoding="utf-8") as f:
-                    meta = _json.load(f)
-                if backend is None:
-                    backend = meta.get("backend_name")
-                existing_model = meta.get("embedding_model")
-                existing_mode = meta.get("embedding_mode")
-                if existing_model:
-                    cmd.extend([f"--embedding-model={existing_model}"])
-                if existing_mode:
-                    cmd.extend([f"--embedding-mode={existing_mode}"])
-            except (OSError, ValueError):
-                pass
+    # Without a name, the CLI takes the name of the directory it runs in.
+    existing_name = index_name or _working_dir().resolve().name
+    meta_path = _working_dir() / ".leann" / "indexes" / existing_name / "documents.leann.meta.json"
+    if meta_path.exists():
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+            if backend is None:
+                backend = meta.get("backend_name")
+            existing_model = meta.get("embedding_model")
+            existing_mode = meta.get("embedding_mode")
+            if existing_model:
+                cmd.extend([f"--embedding-model={existing_model}"])
+            if existing_mode:
+                cmd.extend([f"--embedding-mode={existing_mode}"])
+        except (OSError, ValueError):
+            pass
     cmd.extend([f"--backend-name={backend or 'ivf'}"])
 
     rc, stdout, stderr = _run_leann(*cmd, timeout=600)
