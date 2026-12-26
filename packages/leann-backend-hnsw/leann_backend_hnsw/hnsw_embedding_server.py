@@ -57,6 +57,13 @@ try:
 except json.JSONDecodeError:
     logger.warning("Failed to parse LEANN_EMBEDDING_OPTIONS; ignoring provider options")
     PROVIDER_OPTIONS = {}
+# Text requests carry a query with its template already applied; the document template in
+# PROVIDER_OPTIONS is only for passages.
+QUERY_PROVIDER_OPTIONS = {
+    k: v
+    for k, v in PROVIDER_OPTIONS.items()
+    if k not in ("build_prompt_template", "query_prompt_template", "prompt_template")
+}
 
 # MiB of passage embeddings a server keeps; 0 keeps none. 128 MiB is 87,381 vectors of the
 # default all-MiniLM-L6-v2, a quarter of the ~540 MiB a daemon holds once that model is loaded.
@@ -314,7 +321,7 @@ def create_hnsw_embedding_server(
                 request,
                 model_name,
                 mode=embedding_mode,
-                provider_options=PROVIDER_OPTIONS,
+                provider_options=QUERY_PROVIDER_OPTIONS,
                 is_query=True,
             )
             rep_socket.send(msgpack.packb(embeddings.tolist()))
