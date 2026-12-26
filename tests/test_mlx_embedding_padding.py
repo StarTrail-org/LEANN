@@ -22,11 +22,11 @@ def _token_id_model(input_ids):
 def embed(monkeypatch):
     """compute_embeddings_mlx on NumPy, so that it also runs without Apple hardware."""
     core = ModuleType("mlx.core")
-    core.array = np.array
+    setattr(core, "array", np.array)
     mlx = ModuleType("mlx")
-    mlx.core = core
+    setattr(mlx, "core", core)
     utils = ModuleType("mlx_lm.utils")
-    utils.load = lambda name: (_token_id_model, _CharTokenizer())
+    setattr(utils, "load", lambda name: (_token_id_model, _CharTokenizer()))
     for name, module in (
         ("mlx", mlx),
         ("mlx.core", core),
