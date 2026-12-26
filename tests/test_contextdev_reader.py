@@ -145,7 +145,15 @@ def test_invalid_timeout(server):
 )
 def test_invalid_search(server, options):
     with pytest.raises(ValueError):
-        asyncio.run(reader.ContextDevReader().read_web_data(**{"query": "air", **options}))
+        asyncio.run(
+            reader.ContextDevReader().read_web_data(
+                query=options.get("query", "air"),
+                max_results=options.get("max_results", 5),
+                domains=options.get("domains"),
+                date_from=options.get("date_from"),
+                date_to=options.get("date_to"),
+            )
+        )
     assert not server[0]
 
 
