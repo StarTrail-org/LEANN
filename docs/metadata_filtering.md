@@ -268,7 +268,13 @@ def chunk_book_with_metadata(book_text, book_info):
 
 ### Efficient Filtering Strategies
 
-1. **Post-search filtering**: Applies filters to the vector search results. If fewer than `top_k` of the first `top_k` candidates match, the search widens its candidate pool (4x each time) until `top_k` passages match or every passage has been considered, so a selective filter costs extra searches rather than returning too few results.
+1. **How a filter is applied**: You get the best `top_k` of the matching passages, or all of them when there are fewer, however rare they are. In a hybrid search only matching passages enter the vector list and the keyword list.
+   - An index with stored embeddings is searched first, for more and more of the nearest passages, up to one in 32 of the index. A filter that matches about one passage in 100 or more is usually answered this way, in milliseconds.
+   - An index that recomputes embeddings first evaluates the filter on a sample of 1,000 passages, and is searched when many passages should match.
+   - Otherwise the filter is evaluated on every passage. This needs no embedding model and takes half a second to a second for 100,000 passages of 1 KB. A `LeannSearcher` remembers the matches, so searching with the same filter again skips this step.
+   - Few matches: HNSW and IVF then score each of them, so an index that recomputes embeddings embeds only these passages, and nothing when there are none.
+   - Many matches: HNSW searches its graph and keeps the passages that match. The search visits more of the graph when fewer passages match, starting at the `complexity` you set.
+   - DiskANN and FlashLib cannot score chosen passages. They always search as described for many matches, so a filter with few matches makes them search most of the index.
 
 2. **Metadata design**: Keep metadata fields simple and avoid deeply nested structures.
 

@@ -64,6 +64,7 @@ def _searcher(
 
     backend.searcher.return_value.compute_query_embedding.return_value = embeddings[0]
     backend.searcher.return_value.search.side_effect = fake_search
+    backend.searcher.return_value.search_among.return_value = None
     return LeannSearcher(index_path, enable_warmup=False, recompute_embeddings=False)
 
 

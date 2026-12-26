@@ -8,6 +8,7 @@ operators for different data types including numbers, strings, booleans, and lis
 
 import logging
 import math
+from collections.abc import Iterable
 from decimal import Decimal, InvalidOperation
 from typing import Any, Optional, Union
 
@@ -47,6 +48,13 @@ class MetadataFilterEngine:
             "is_true": self._is_true,
             "is_false": self._is_false,
         }
+        self._warned: set[str] = set()
+
+    def warn_once(self, message: str) -> None:
+        """Warn about a faulty filter or passage once, not again for every passage or search."""
+        if message not in self._warned:
+            self._warned.add(message)
+            logger.warning(message)
 
     def apply_filters(
         self, search_results: list[dict[str, Any]], metadata_filters: Optional[MetadataFilters]
@@ -68,13 +76,28 @@ class MetadataFilterEngine:
         logger.debug(f"Applying filters: {metadata_filters}")
         logger.debug(f"Input results count: {len(search_results)}")
 
+        filters = self.prepare(metadata_filters)
         filtered_results = []
         for result in search_results:
-            if self._evaluate_filters(result, metadata_filters):
+            if self._evaluate_filters(result, filters):
                 filtered_results.append(result)
 
         logger.debug(f"Filtered results count: {len(filtered_results)}")
         return filtered_results
+
+    def prepare(self, filters: MetadataFilters) -> MetadataFilters:
+        """Return the same filters, with lists that are quick to search for a value many times."""
+        return {
+            field: {
+                operator: _ValueList(value)
+                if operator in ("in", "not_in") and isinstance(value, (list, tuple, set))
+                else value
+                for operator, value in spec.items()
+            }
+            if isinstance(spec, dict)
+            else spec
+            for field, spec in filters.items()
+        }
 
     def _evaluate_filters(self, result: dict[str, Any], filters: MetadataFilters) -> bool:
         """
@@ -125,24 +148,27 @@ class MetadataFilterEngine:
         # has no .items() and used to crash the search with AttributeError.
         # Treat it as "does not match", like an unknown operator below.
         if not isinstance(filter_spec, dict):
-            logger.warning(f"Invalid filter spec for field '{field_name}': {filter_spec!r}")
+            self.warn_once(f"Invalid filter spec for field '{field_name}': {filter_spec!r}")
             return False
 
         # Evaluate each operator in the filter spec
         for operator, expected_value in filter_spec.items():
             if operator not in self.operators:
-                logger.warning(f"Unsupported operator: {operator}")
+                self.warn_once(f"Unsupported operator: {operator}")
                 return False
 
             try:
                 if not self.operators[operator](field_value, expected_value):
                     logger.debug(
-                        f"Filter failed: {field_name} {operator} {expected_value} "
-                        f"(actual: {field_value})"
+                        "Filter failed: %s %s %s (actual: %s)",
+                        field_name,
+                        operator,
+                        expected_value,
+                        field_value,
                     )
                     return False
             except Exception as e:
-                logger.warning(
+                self.warn_once(
                     f"Error evaluating filter {field_name} {operator} {expected_value}: {e}"
                 )
                 return False
@@ -179,13 +205,15 @@ class MetadataFilterEngine:
         """Check if field value is in the expected list/collection."""
         if not isinstance(expected_value, (list, tuple, set)):
             raise ValueError("'in' operator requires a list, tuple, or set")
-        if isinstance(field_value, (list, tuple, set)):
-            return any(
-                self._values_equal(item, candidate)
-                for item in field_value
-                for candidate in expected_value
-            )
-        return any(self._values_equal(field_value, candidate) for candidate in expected_value)
+        candidates = (
+            expected_value if isinstance(expected_value, _ValueList) else _ValueList(expected_value)
+        )
+        items = field_value if isinstance(field_value, (list, tuple, set)) else [field_value]
+        return any(
+            self._values_equal(item, candidate)
+            for item in items
+            for candidate in candidates.that_may_equal(item)
+        )
 
     def _not_in(self, field_value: Any, expected_value: Any) -> bool:
         """Check if field value is not in the expected list/collection."""
@@ -365,3 +393,36 @@ class MetadataFilterEngine:
             except InvalidOperation:
                 return None
         return None
+
+
+class _ValueList(list):
+    """
+    The values of an `in` or `not_in` filter, grouped by what they may equal.
+
+    Comparing a field with every value takes microseconds for each of them, which adds up when a
+    long list is checked on every passage of an index. Two texts or numbers that
+    MetadataFilterEngine._values_equal() calls equal have the same key here, so it needs to
+    compare only the values that share the field's key.
+    """
+
+    def __init__(self, values: Iterable[Any]):
+        super().__init__(values)
+        self._by_key: dict[Any, list[Any]] = {}
+        self._without_key: list[Any] = []
+        for value in self:
+            if isinstance(value, (str, int, float)):
+                self._by_key.setdefault(self._key(value), []).append(value)
+            else:
+                self._without_key.append(value)
+
+    def that_may_equal(self, value: Any) -> list[Any]:
+        """Return every value of the list that may equal the given one."""
+        if not isinstance(value, (str, int, float)):
+            return self
+        return self._by_key.get(self._key(value), []) + self._without_key
+
+    @staticmethod
+    def _key(value: Any) -> Any:
+        """Return the nearest float for a number, also one written as text, or the value itself."""
+        number = MetadataFilterEngine._as_decimal(value)
+        return value if number is None or number.is_nan() else float(number)

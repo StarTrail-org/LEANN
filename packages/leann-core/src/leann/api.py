@@ -3,6 +3,7 @@ This file contains the core API for the LEANN project, now definitively updated
 with the correct, original embedding logic from the user's reference code.
 """
 
+import itertools
 import json
 import logging
 import os
@@ -20,7 +21,7 @@ from typing import Any, Literal, Optional, Union
 import numpy as np
 
 from leann.interactive_utils import create_api_session
-from leann.interface import LeannBackendSearcherInterface
+from leann.interface import VISITS_PER_COMPLEXITY, LeannBackendSearcherInterface
 
 from .chat import get_llm
 from .embedding_server_manager import EmbeddingServerManager
@@ -85,6 +86,18 @@ PASSAGE_ID_SCHEME_CONTENT_HASH = "content-hash"
 # never more than the search's complexity (the candidate list the vector search keeps) or the
 # number of passages. 50 fits under the default complexity of 64.
 _HYBRID_POOL = 50
+
+# A filtered search ranks as many passages as should hold _FILTER_MARGIN * top_k matches, if the
+# matching ones are spread evenly. At 1, every other search finds too few and starts again.
+_FILTER_MARGIN = 2
+
+# While stored vectors are searched for passages that pass a filter, the search widens to one in
+# this many passages before the filter is checked on all of them. Ranking a passage takes about
+# five times as long as reading one, so searches that find too few add a fifth to that at most.
+_STORED_WIDENING_LIMIT = 32
+
+# Passages read to estimate the share that passes a filter. This takes milliseconds.
+_FILTER_SAMPLE = 1000
 
 _CJK_CHARACTERS = "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af"
 _CJK_RUN = re.compile(f"[{_CJK_CHARACTERS}]+")
@@ -321,6 +334,7 @@ class PassageManager:
         # per-shard maps and do a lightweight per-shard lookup on demand.
         self._total_count: int = 0
         self.filter_engine = MetadataFilterEngine()  # Initialize filter engine
+        self._last_filter: Optional[tuple[str, set[str]]] = None
 
         # Derive index base name for standard sibling fallbacks, e.g., <index_name>.passages.*
         index_name_base = None
@@ -406,6 +420,63 @@ class PassageManager:
             except KeyError:
                 continue
         raise KeyError(f"Passage ID not found: {passage_id}")
+
+    def known_matching_ids(
+        self, metadata_filters: dict[str, dict[str, Union[str, int, float, bool, list]]]
+    ) -> Optional[set[str]]:
+        """Return what matching_ids() found if these were the last filters it checked on all."""
+        last_filter = self._last_filter
+        if last_filter is not None and last_filter[0] == repr(metadata_filters):
+            return last_filter[1]
+        return None
+
+    def matching_share(
+        self, metadata_filters: dict[str, dict[str, Union[str, int, float, bool, list]]]
+    ) -> float:
+        """Estimate the share of passages that pass the filters from a sample of them."""
+        ids = itertools.chain.from_iterable(self.offset_maps.values())
+        sample = list(itertools.islice(ids, 0, None, max(1, len(self) // _FILTER_SAMPLE)))
+        return len(self.matching_ids(metadata_filters, among=sample)) / max(1, len(sample))
+
+    def matching_ids(
+        self,
+        metadata_filters: dict[str, dict[str, Union[str, int, float, bool, list]]],
+        among: Optional[list[str]] = None,
+    ) -> set[str]:
+        """
+        Return the IDs of the passages that pass the filters, looking only at `among` if given.
+
+        Without `among` this reads every passage, so the IDs for the last filters are kept.
+        """
+        known = self.known_matching_ids(metadata_filters)
+        if known is not None:
+            return known
+
+        filters = self.filter_engine.prepare(metadata_filters)
+        matching = set()
+        for passage_file, offset_map in self.offset_maps.items():
+            wanted = offset_map if among is None else [i for i in among if i in offset_map]
+            with open(passage_file, "rb") as f:
+                for passage_id in wanted:
+                    f.seek(offset_map[passage_id])
+                    try:
+                        passage = json.loads(f.readline())
+                    except ValueError as exc:
+                        self.filter_engine.warn_once(
+                            f"Skipping malformed passage {passage_id}: {exc}"
+                        )
+                        continue
+                    fields = {
+                        "id": passage_id,
+                        "text": passage.get("text", ""),
+                        "metadata": passage.get("metadata", {}),
+                    }
+                    if self.filter_engine._evaluate_filters(fields, filters):
+                        matching.add(passage_id)
+        if among is None:
+            logger.info(f"  🔍 {len(matching)} passages match the metadata filters")
+            self._last_filter = (repr(metadata_filters), matching)
+        return matching
 
     def filter_search_results(
         self,
@@ -1609,7 +1680,8 @@ class LeannSearcher:
                 Configure this at LeannSearcher(..., recompute_embeddings=...) instead.
             pruning_strategy: Candidate selection strategy - "global" (default), "local", or "proportional"
             expected_zmq_port: ZMQ port for embedding server communication
-            metadata_filters: Optional filters to apply to search results based on metadata.
+            metadata_filters: Optional filters on the metadata. Only the passages that match are
+                ranked, so the result is the best top_k of them, or all when there are fewer.
                 Format: {"field_name": {"operator": value}}
                 Supported operators:
                 - Comparison: "==", "!=", "<", "<=", ">", ">="
@@ -1644,6 +1716,34 @@ class LeannSearcher:
         if use_grep:
             return self._grep_search(query, top_k, metadata_filters)
 
+        # A score exists only after a search, so a filter on it applies to the ranked passages:
+        # ask for more of them until enough pass or the search has no more.
+        if metadata_filters and "score" in metadata_filters:
+            passage_filters = {k: v for k, v in metadata_filters.items() if k != "score"}
+            limit = top_k
+            while True:
+                ranked = self.search(
+                    query,
+                    top_k=limit,
+                    complexity=complexity,
+                    beam_width=beam_width,
+                    prune_ratio=prune_ratio,
+                    recompute_embeddings=recompute_embeddings,
+                    pruning_strategy=pruning_strategy,
+                    expected_zmq_port=expected_zmq_port,
+                    metadata_filters=passage_filters,
+                    batch_size=batch_size,
+                    vector_weight=vector_weight,
+                    provider_options=provider_options,
+                    **kwargs,
+                )
+                passed = self.passage_manager.filter_search_results(
+                    ranked, {"score": metadata_filters["score"]}
+                )
+                if len(passed) >= top_k or len(ranked) < limit:
+                    return passed[:top_k]
+                limit *= 4
+
         logger.info("🔍 LeannSearcher.search() called:")
         logger.info(f"  Query: '{query}'")
         logger.info(f"  Top_k: {top_k}")
@@ -1654,10 +1754,7 @@ class LeannSearcher:
         # Use PassageManager length (sum of shard sizes) to avoid
         # depending on a massive combined map
         total_docs = len(self.passage_manager)
-        # A widened re-search (below) passes the caller's real top_k down so the
-        # target stays fixed while the candidate pool grows.
-        requested_top_k = kwargs.pop("_requested_top_k", None)
-        original_top_k = top_k if requested_top_k is None else requested_top_k
+        original_top_k = top_k
         if top_k > total_docs:
             top_k = total_docs
             logger.warning(
@@ -1673,7 +1770,7 @@ class LeannSearcher:
         # Handle pure keyword search
         if vector_weight == 0.0:
             start_time = time.time()
-            bm25_results = self._bm25_search(query, top_k)
+            bm25_results = self._bm25_search(query, top_k, metadata_filters)
             # Convert BM25 results to the expected format
             results = {
                 "labels": [[r.id for r in bm25_results]],
@@ -1693,6 +1790,24 @@ class LeannSearcher:
                 effective_recompute = bool(recompute_embeddings)
             else:
                 effective_recompute = self.recompute_embeddings
+
+            pool = min(total_docs, max(candidates, complexity))
+            if metadata_filters and self._search_embeds_passages(effective_recompute):
+                matching = self.passage_manager.known_matching_ids(metadata_filters)
+                if matching is None:
+                    # Reading a passage takes microseconds and embedding one milliseconds. So unless
+                    # more passages should match than a search embeds, find all that match first.
+                    # That needs no model, and may leave nothing to search.
+                    share = self.passage_manager.matching_share(metadata_filters)
+                    if share:
+                        wanted = int(_FILTER_MARGIN * top_k / share)
+                        pool = min(total_docs, max(pool, wanted))
+                    if share * total_docs <= VISITS_PER_COMPLEXITY * pool:
+                        matching = self.passage_manager.matching_ids(metadata_filters)
+                if matching is not None and not matching:
+                    if self._query_log_path:
+                        self._log_query(query, query_embedding, top_k, [])
+                    return []
 
             start_time = time.time()
             if effective_recompute:
@@ -1748,17 +1863,27 @@ class LeannSearcher:
             # Merge any extra kwargs last
             backend_search_kwargs.update(kwargs)
 
-            results = self.backend_impl.search(
-                query_embedding,
-                candidates,
-                **backend_search_kwargs,
-            )
+            if metadata_filters:
+                results = self._search_matching(
+                    query_embedding,
+                    top_k,
+                    candidates,
+                    metadata_filters,
+                    pool,
+                    **backend_search_kwargs,
+                )
+            else:
+                results = self.backend_impl.search(
+                    query_embedding,
+                    candidates,
+                    **backend_search_kwargs,
+                )
 
         # Handle hybrid search
         if hybrid:
             logger.info(f"  🌟 Hybrid search enabled with vector_weight={vector_weight}")
             bm25_weight = 1.0 - vector_weight
-            bm25_results = self._bm25_search(query, candidates)
+            bm25_results = self._bm25_search(query, candidates, metadata_filters)
             # The two lists are on unrelated scales, so each is scaled to [0, 1] before weighting:
             # the vector scores after the sign correction below, from the worst (0) to the best
             # (1); the BM25 scores by the first (the best), as FTS5 scores every match above 0.
@@ -1842,39 +1967,6 @@ class LeannSearcher:
                         f"   {RED}✗{RESET} [{i + 1:2d}] ID: '{string_id}' -> {RED}ERROR: Passage not found!{RESET}"
                     )
 
-        # Apply metadata filters if specified
-        if metadata_filters:
-            logger.info(f"  🔍 Applying metadata filters: {metadata_filters}")
-            fetched = len(enriched_results)
-            enriched_results = self.passage_manager.filter_search_results(
-                enriched_results, metadata_filters
-            )
-            # Filters run after the backend search, so asking the backend for only
-            # top_k candidates leaves fewer than top_k (often zero) matches whenever
-            # the best-ranked passages fail the filter. Widen the candidate pool
-            # until top_k passages match or every passage has been considered.
-            if len(enriched_results) < original_top_k and fetched >= top_k and top_k < total_docs:
-                logger.info(
-                    f"  Only {len(enriched_results)} of {original_top_k} results matched "
-                    f"the filters among the top {top_k}; widening the candidate pool"
-                )
-                return self.search(
-                    query,
-                    top_k=min(total_docs, top_k * 4),
-                    complexity=complexity,
-                    beam_width=beam_width,
-                    prune_ratio=prune_ratio,
-                    recompute_embeddings=recompute_embeddings,
-                    pruning_strategy=pruning_strategy,
-                    expected_zmq_port=expected_zmq_port,
-                    metadata_filters=metadata_filters,
-                    batch_size=batch_size,
-                    vector_weight=vector_weight,
-                    provider_options=provider_options,
-                    _requested_top_k=original_top_k,
-                    **kwargs,
-                )[:original_top_k]
-
         # Define color codes outside the loop for final message
         GREEN = "\033[92m"
         RESET = "\033[0m"
@@ -1884,6 +1976,83 @@ class LeannSearcher:
             self._log_query(query, query_embedding, top_k, enriched_results)
 
         return enriched_results
+
+    def _search_embeds_passages(self, recompute: bool) -> bool:
+        """Whether a vector search embeds passages, which takes far longer than reading them.
+
+        IVF, FlashLib and an unpruned HNSW index store every vector and use it even when asked to
+        recompute.
+        """
+        if self.backend_name == "hnsw":
+            return recompute and getattr(self.backend_impl, "is_pruned", True)
+        return recompute and self.backend_name == "diskann"
+
+    def _search_matching(
+        self,
+        query_embedding: np.ndarray,
+        enough: int,
+        top_k: int,
+        metadata_filters: dict[str, dict[str, Union[str, int, float, bool, list]]],
+        pool: int,
+        complexity: int,
+        **backend_kwargs: Any,
+    ) -> dict[str, Any]:
+        """Search the backend for the nearest `top_k` of the passages that pass the filters.
+
+        The first search ranks `pool` passages, unless it is known which passages match. No wider
+        one follows once there are `enough` of them.
+        """
+        total = len(self.passage_manager)
+
+        def rank_then_filter(pool: int, matching: Optional[set[str]] = None) -> dict[str, Any]:
+            # The complexity has to grow with the pool. HNSW visits as many nodes as its
+            # complexity makes it, however many passages it is asked for.
+            results = self.backend_impl.search(
+                query_embedding, pool, complexity=pool, **backend_kwargs
+            )
+            ranked = list(zip(results["labels"][0], results["distances"][0]))
+            if matching is None:
+                matching = self.passage_manager.matching_ids(
+                    metadata_filters, among=[passage_id for passage_id, _ in ranked]
+                )
+            hits = [hit for hit in ranked if hit[0] in matching][:top_k]
+            return {
+                "labels": [[passage_id for passage_id, _ in hits]],
+                "distances": [[score for _, score in hits]],
+            }
+
+        matching = self.passage_manager.known_matching_ids(metadata_filters)
+        if matching is None:
+            # Often enough of the nearest passages match. A search of stored vectors takes
+            # milliseconds, so it is worth widening before the filters are checked on every passage.
+            widest = pool
+            if not self._search_embeds_passages(backend_kwargs["recompute_embeddings"]):
+                widest = max(pool, total // _STORED_WIDENING_LIMIT)
+            while pool <= widest:
+                results = rank_then_filter(pool)
+                if len(results["labels"][0]) >= enough:
+                    return results
+                pool *= 4
+            matching = self.passage_manager.matching_ids(metadata_filters)
+
+        if not matching:
+            return {"labels": [[]], "distances": [[]]}
+        pool = max(top_k, complexity, _FILTER_MARGIN * enough * total // len(matching))
+        while True:
+            pool = min(pool, total)
+            results = self.backend_impl.search_among(
+                query_embedding,
+                matching,
+                top_k,
+                complexity=pool,
+                zmq_port=backend_kwargs.get("zmq_port"),
+            )
+            if results is None:  # not worth it, or not supported
+                results = rank_then_filter(pool, matching)
+                if len(results["labels"][0]) < enough and pool < total:
+                    pool *= 2
+                    continue
+            return results
 
     def _log_query(
         self,
@@ -1965,15 +2134,31 @@ class LeannSearcher:
         self.bm25_scorer = index
         logger.info(f"Built FTS5 BM25 index on-demand at {db_path}")
 
-    def _bm25_search(self, query: str, top_k: int = 5) -> list[SearchResult]:
-        """Perform BM25 search on raw passages"""
+    def _bm25_search(
+        self,
+        query: str,
+        top_k: int = 5,
+        metadata_filters: Optional[dict[str, dict[str, Union[str, int, float, bool, list]]]] = None,
+    ) -> list[SearchResult]:
+        """Perform BM25 search on raw passages, or on those that pass the filters"""
         if self.bm25_scorer is None:
             self._init_bm25()
             logger.info("  BM25 scorer initialized")
         scorer = self.bm25_scorer
         if scorer is None:
             raise RuntimeError("BM25 scorer failed to initialize")
-        return scorer.search(query, top_k)
+        if not metadata_filters:
+            return scorer.search(query, top_k)
+        limit = 4 * top_k
+        while True:
+            ranked = scorer.search(query, limit)
+            matching = self.passage_manager.matching_ids(
+                metadata_filters, among=[result.id for result in ranked]
+            )
+            hits = [result for result in ranked if result.id in matching]
+            if len(hits) >= top_k or len(ranked) < limit:
+                return hits[:top_k]
+            limit *= 4
 
     def _passage_jsonl_files(self) -> list[str]:
         """Return the passage JSONL shards that exist on disk."""
