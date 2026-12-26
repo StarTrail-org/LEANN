@@ -328,6 +328,11 @@ def validate_model_and_suggest(
 ) -> Optional[str]:
     """Validate model name and provide suggestions if invalid"""
     if llm_type == "ollama":
+        # Ollama reads a name without a tag as ":latest" and lists the model that way.
+        # Only the last path segment can hold a tag: "localhost:5000/llama3" has none.
+        if ":" not in model_name.rsplit("/", 1)[-1]:
+            model_name = f"{model_name}:latest"
+
         resolved_host = resolve_ollama_host(host)
         available_models = check_ollama_models(resolved_host)
         if available_models and model_name not in available_models:
@@ -662,7 +667,10 @@ class HFChat(LLMInterface):
 
             # Set timeout for model loading (60 seconds). Signal handlers can only
             # be installed from the main thread, so other threads load without it.
-            use_alarm = threading.current_thread() is threading.main_thread()
+            # Windows has no SIGALRM and loads without it too.
+            use_alarm = (
+                hasattr(signal, "SIGALRM") and threading.current_thread() is threading.main_thread()
+            )
             if use_alarm:
                 old_handler = signal.signal(signal.SIGALRM, timeout_handler)
                 signal.alarm(60)

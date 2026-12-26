@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel as _BaseModel
+from pydantic import Field as _Field
 
 from .api import LeannSearcher
 from .cli import LeannCLI
@@ -35,6 +36,10 @@ class SearchRequest(_BaseModel):
     recompute_embeddings: bool = True
     pruning_strategy: str = "global"
     use_grep: bool = False
+    # Same shape as LeannSearcher.search(): {"field": {"operator": value}}.
+    metadata_filters: dict[str, dict[str, Any]] | None = None
+    # 1.0 = pure vector search, 0.0 = pure BM25, in between = hybrid.
+    vector_weight: float = _Field(default=1.0, ge=0.0, le=1.0)
 
 
 class SearchResultModel(_BaseModel):
@@ -186,6 +191,8 @@ def create_app():
                     recompute_embeddings=body.recompute_embeddings,
                     pruning_strategy=body.pruning_strategy,  # type: ignore[arg-type]
                     use_grep=body.use_grep,
+                    metadata_filters=body.metadata_filters,
+                    vector_weight=body.vector_weight,
                 )
             finally:
                 cleanup = getattr(searcher, "cleanup", None)
