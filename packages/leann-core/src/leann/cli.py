@@ -2900,9 +2900,12 @@ Examples:
             docs_paths, index_dir, file_types=args.file_types, include_hidden=args.include_hidden
         )
 
-        if index_dir.exists() and not args.force and synchronizers:
+        # Capture the input scope and pending trees before loading any text. A
+        # later scan could mark edits made during embedding as already indexed.
+        sync_dirs, sync_files = self._resolve_sync_scope(docs_paths)
+        new_paths, removed_paths, modified_paths = self._detect_build_changes(synchronizers)
+        if not args.force and synchronizers:
             meta_path = index_dir / "documents.leann.meta.json"
-            new_paths, removed_paths, modified_paths = self._detect_build_changes(synchronizers)
 
             if meta_path.exists() and not (new_paths or removed_paths or modified_paths):
                 print("Index up to date.")
@@ -2969,7 +2972,6 @@ Examples:
                         return
 
                 # Resolve paths relative to sync scope (directories + explicit files).
-                sync_dirs, sync_files = self._resolve_sync_scope(docs_paths)
                 scope_roots = sync_dirs + sync_files
                 paths_to_load = new_paths | modified_paths
                 resolved_paths: list[str] = []
@@ -3107,19 +3109,16 @@ Examples:
 
         try:
             builder.build_index(target_index_path)
-            target_synchronizers = (
-                self._build_synchronizers(
-                    docs_paths,
-                    target_index_dir,
-                    file_types=args.file_types,
-                    include_hidden=args.include_hidden,
-                )
-                if publish_from_staging
-                else synchronizers
+            for fs in synchronizers:
+                fs.commit(snapshot_dir=target_index_dir)
+            self._write_sync_config(
+                target_index_dir,
+                sync_dirs,
+                sync_files,
+                self._parse_file_types(args.file_types),
+                args.include_hidden,
+                build_config,
             )
-            for fs in target_synchronizers:
-                fs.create_snapshot()
-            self._write_sync_config_for_docs(target_index_dir, docs_paths, args, build_config)
             if publish_from_staging:
                 _publish_rebuilt_index(target_index_dir, index_dir)
         except Exception:

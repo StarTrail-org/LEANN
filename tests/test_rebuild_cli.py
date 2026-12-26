@@ -220,13 +220,6 @@ def test_successful_full_build_persists_rebuild_config(tmp_path, monkeypatch):
         ]
     )
 
-    class FakeSynchronizer:
-        def detect_changes(self):
-            return {str(docs_file.resolve())}, set(), set()
-
-        def create_snapshot(self):
-            pass
-
     class SuccessfulBuilder:
         def __init__(self, **kwargs):
             self.kwargs = kwargs
@@ -255,7 +248,6 @@ def test_successful_full_build_persists_rebuild_config(tmp_path, monkeypatch):
                 encoding="utf-8",
             )
 
-    monkeypatch.setattr(cli, "_build_synchronizers", lambda *_args, **_kwargs: [FakeSynchronizer()])
     monkeypatch.setattr(
         cli,
         "load_documents",
@@ -333,10 +325,6 @@ def test_full_rebuild_failure_preserves_existing_index(tmp_path, monkeypatch):
     )
     built_paths: list[str] = []
 
-    class FakeSynchronizer:
-        def create_snapshot(self):
-            pass
-
     class FailingBuilder:
         def __init__(self, **_kwargs):
             pass
@@ -354,7 +342,6 @@ def test_full_rebuild_failure_preserves_existing_index(tmp_path, monkeypatch):
             )
             raise RuntimeError("simulated build failure")
 
-    monkeypatch.setattr(cli, "_build_synchronizers", lambda *_args, **_kwargs: [FakeSynchronizer()])
     monkeypatch.setattr(
         cli,
         "load_documents",
@@ -458,3 +445,57 @@ def test_rebuild_follows_an_update_that_asks_for_no_recompute(
 
     replayed = cli.create_parser().parse_args(cli._reconstruct_build_args("sample", force=True))
     assert replayed.recompute is recompute
+
+
+@pytest.mark.parametrize("mode", ["initial", "force", "fallback"])
+def test_full_build_keeps_changes_made_while_embedding(tmp_path, monkeypatch, mode):
+    monkeypatch.chdir(tmp_path)
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    changed = docs / "changed.txt"
+    removed = docs / "removed.txt"
+    added = docs / "added.txt"
+    changed.write_text("original")
+    removed.write_text("remove me")
+    loose = tmp_path / "explicit.txt"
+    loose.write_text("separate file")
+    cli = LeannCLI()
+    args = cli.create_parser().parse_args(
+        ["build", "sample", "--docs", str(docs), str(loose), "--backend-name", "hnsw"]
+    )
+    edit_during_build = False
+
+    class Builder:
+        def __init__(self, **kwargs):
+            self.texts = []
+
+        def add_text(self, text, metadata=None):
+            self.texts.append(text)
+
+        def build_index(self, index_path):
+            target = Path(index_path).parent
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "documents.leann.meta.json").write_text('{"backend_name": "hnsw"}')
+            (target / "documents.leann.passages.jsonl").touch()
+            (target / "documents.leann.passages.idx").touch()
+            if edit_during_build:
+                assert "to embed" in self.texts
+                changed.write_text("edited during embedding")
+                removed.unlink()
+                added.write_text("new")
+                loose.unlink()
+
+    monkeypatch.setattr("leann.cli.LeannBuilder", Builder)
+    monkeypatch.setattr(cli, "register_project_dir", lambda: None)
+    if mode != "initial":
+        asyncio.run(cli.build_index(args))
+        args.force = mode == "force"
+
+    changed.write_text("to embed")
+    edit_during_build = True
+    asyncio.run(cli.build_index(args))
+    assert LeannCLI()._watch_check_changes("sample") == (
+        {str(added)},
+        {str(removed), str(loose)},
+        {str(changed)},
+    )
