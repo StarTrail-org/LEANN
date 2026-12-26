@@ -33,7 +33,7 @@ def test_search_passes_daemon_flags_to_searcher(monkeypatch):
         complexity=64,
         beam_width=1,
         prune_ratio=0.0,
-        recompute_embeddings=True,
+        recompute_embeddings=False,
         pruning_strategy="global",
         non_interactive=True,
         show_metadata=False,
@@ -47,7 +47,9 @@ def test_search_passes_daemon_flags_to_searcher(monkeypatch):
     assert captured["init"]["enable_warmup"] is True
     assert captured["init"]["use_daemon"] is True
     assert captured["init"]["daemon_ttl_seconds"] == 222
-    assert captured["search"]["recompute_embeddings"] is True
+    # Per-call recompute_embeddings on search() is deprecated and logs a warning.
+    assert captured["init"]["recompute_embeddings"] is False
+    assert "recompute_embeddings" not in captured["search"]
 
 
 def test_warmup_command_calls_searcher_warmup(monkeypatch):

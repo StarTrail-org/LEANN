@@ -41,6 +41,13 @@ try:
 except json.JSONDecodeError:
     logger.warning("Failed to parse LEANN_EMBEDDING_OPTIONS; ignoring provider options")
     PROVIDER_OPTIONS = {}
+# Text requests carry a query with its template already applied; the document template in
+# PROVIDER_OPTIONS is only for passages.
+QUERY_PROVIDER_OPTIONS = {
+    k: v
+    for k, v in PROVIDER_OPTIONS.items()
+    if k not in ("build_prompt_template", "query_prompt_template", "prompt_template")
+}
 
 
 def create_diskann_embedding_server(
@@ -211,7 +218,10 @@ def create_diskann_embedding_server(
                     texts,
                     model_name,
                     mode=embedding_mode,
-                    provider_options=PROVIDER_OPTIONS,
+                    provider_options=(
+                        QUERY_PROVIDER_OPTIONS if is_text_request else PROVIDER_OPTIONS
+                    ),
+                    is_query=is_text_request,
                 )
                 logger.info(
                     f"Computed embeddings for {len(texts)} texts, shape: {embeddings.shape}"
@@ -332,7 +342,10 @@ def create_diskann_embedding_server(
                         texts,
                         model_name,
                         mode=embedding_mode,
-                        provider_options=PROVIDER_OPTIONS,
+                        provider_options=(
+                            QUERY_PROVIDER_OPTIONS if is_text_request else PROVIDER_OPTIONS
+                        ),
+                        is_query=is_text_request,
                     )
                     logger.info(f"Computed embeddings shape: {embeddings.shape}")
 

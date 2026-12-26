@@ -8,7 +8,7 @@ import difflib
 import logging
 import os
 from abc import ABC, abstractmethod
-from typing import Any, Optional, cast
+from typing import Any, Callable, Optional, cast
 
 from .settings import (
     resolve_anthropic_api_key,
@@ -328,6 +328,11 @@ def validate_model_and_suggest(
 ) -> Optional[str]:
     """Validate model name and provide suggestions if invalid"""
     if llm_type == "ollama":
+        # Ollama reads a name without a tag as ":latest" and lists the model that way.
+        # Only the last path segment can hold a tag: "localhost:5000/llama3" has none.
+        if ":" not in model_name.rsplit("/", 1)[-1]:
+            model_name = f"{model_name}:latest"
+
         resolved_host = resolve_ollama_host(host)
         available_models = check_ollama_models(resolved_host)
         if available_models and model_name not in available_models:
@@ -425,6 +430,30 @@ def validate_model_and_suggest(
     return None  # Model is valid or we can't check
 
 
+def _report_token_usage(usage: Any, emit: Callable[[str], Any]) -> None:
+    """Report token counts from an OpenAI-style response through ``emit``.
+
+    ``usage`` is optional in the chat completions schema (``Optional[CompletionUsage]``
+    in the openai SDK), so a missing value must not turn a good completion into an error.
+    """
+    if usage is None:
+        return
+    emit(
+        f"Total tokens = {usage.total_tokens}, prompt tokens = {usage.prompt_tokens}, "
+        f"completion tokens = {usage.completion_tokens}"
+    )
+
+
+class ChatError(RuntimeError):
+    """Raised when an LLM provider call fails.
+
+    Bindings raise this instead of returning an error string, so callers
+    (e.g. the ReAct loop) can never mistake a provider failure for a
+    normal answer. The original provider exception is chained as
+    ``__cause__``.
+    """
+
+
 class LLMInterface(ABC):
     """Abstract base class for a generic Language Model (LLM) interface."""
 
@@ -481,7 +510,7 @@ class OllamaChat(LLMInterface):
 
             # Check if the Ollama server is responsive
             if self.host:
-                requests.get(self.host)
+                requests.get(self.host, timeout=5)
 
             # Pre-check model availability with helpful suggestions
             model_error = validate_model_and_suggest(model, "ollama", self.host)
@@ -491,6 +520,15 @@ class OllamaChat(LLMInterface):
         except ImportError:
             raise ImportError(
                 "The 'requests' library is required for Ollama. Please install it with 'pip install requests'."
+            )
+        except requests.exceptions.Timeout:
+            logger.error(
+                f"Timed out connecting to Ollama at {self.host}. "
+                "Please ensure Ollama is running and responsive."
+            )
+            raise ConnectionError(
+                f"Timed out connecting to Ollama at {self.host}. "
+                "Please ensure Ollama is running and responsive."
             )
         except requests.exceptions.ConnectionError:
             logger.error(
@@ -509,6 +547,11 @@ class OllamaChat(LLMInterface):
 
         # Handle thinking budget for reasoning models
         options = kwargs.copy()
+        # Ollama calls the output token limit `num_predict` and ignores `max_tokens`
+        max_tokens = options.pop("max_tokens", None)
+        if max_tokens is not None:
+            options.setdefault("num_predict", max_tokens)
+        think = None
         thinking_budget = kwargs.get("thinking_budget")
         if thinking_budget:
             # Remove thinking_budget from options as it's not a standard Ollama option
@@ -518,12 +561,11 @@ class OllamaChat(LLMInterface):
                 "gpt-oss:20b",
                 "gpt-oss:120b",
                 "deepseek-r1",
-                "deepseek-coder",
             ]
 
             if thinking_budget in ["low", "medium", "high"]:
                 if any(model in self.model.lower() for model in reasoning_supported_models):
-                    options["reasoning"] = {"effort": thinking_budget, "exclude": False}
+                    think = thinking_budget
                     logger.info(f"Applied reasoning effort={thinking_budget} to model {self.model}")
                 else:
                     logger.warning(
@@ -536,6 +578,9 @@ class OllamaChat(LLMInterface):
             "stream": False,  # Keep it simple for now
             "options": options,
         }
+        if think:
+            # `think` is a top-level request field; Ollama ignores it inside `options`
+            payload["think"] = think
         logger.debug(f"Sending request to Ollama: {payload}")
         try:
             logger.info("Sending request to Ollama and waiting for response...")
@@ -550,11 +595,13 @@ class OllamaChat(LLMInterface):
                     json_part = json.loads(part)
                     full_response += json_part.get("response", "")
                     if json_part.get("done"):
+                        if json_part.get("done_reason") == "length":
+                            print("The query is exceeding the maximum allowed number of tokens")
                         break
             return full_response
         except requests.exceptions.RequestException as e:
             logger.error(f"Error communicating with Ollama: {e}")
-            return f"Error: Could not get a response from Ollama. Details: {e}"
+            raise ChatError(f"Could not get a response from Ollama. Details: {e}") from e
 
 
 class HFChat(LLMInterface):
@@ -613,13 +660,20 @@ class HFChat(LLMInterface):
         # Load tokenizer and model with timeout protection
         try:
             import signal
+            import threading
 
             def timeout_handler(signum, frame):
                 raise TimeoutError("Model download/loading timed out")
 
-            # Set timeout for model loading (60 seconds)
-            old_handler = signal.signal(signal.SIGALRM, timeout_handler)
-            signal.alarm(60)
+            # Set timeout for model loading (60 seconds). Signal handlers can only
+            # be installed from the main thread, so other threads load without it.
+            # Windows has no SIGALRM and loads without it too.
+            use_alarm = (
+                hasattr(signal, "SIGALRM") and threading.current_thread() is threading.main_thread()
+            )
+            if use_alarm:
+                old_handler = signal.signal(signal.SIGALRM, timeout_handler)
+                signal.alarm(60)
 
             try:
                 logger.info(f"Loading tokenizer for {model_name}...")
@@ -646,8 +700,9 @@ class HFChat(LLMInterface):
                 )
                 logger.info(f"Successfully loaded {model_name}")
             finally:
-                signal.alarm(0)  # Cancel the alarm
-                signal.signal(signal.SIGALRM, old_handler)  # Restore old handler
+                if use_alarm:
+                    signal.alarm(0)  # Cancel the alarm
+                    signal.signal(signal.SIGALRM, old_handler)  # Restore old handler
 
         except TimeoutError:
             logger.error(f"Model loading timed out for {model_name}")
@@ -691,7 +746,9 @@ class HFChat(LLMInterface):
             # Fallback for models without chat template
             formatted_prompt = prompt
 
-        # Tokenize input
+        # Tokenize input. The question and the reply marker are at the end of the
+        # prompt, so an over-long prompt has to lose its start instead.
+        self.tokenizer.truncation_side = "left"
         inputs = self.tokenizer(
             formatted_prompt,
             return_tensors="pt",
@@ -737,7 +794,7 @@ class HFChat(LLMInterface):
 class GeminiChat(LLMInterface):
     """LLM interface for Google Gemini models."""
 
-    def __init__(self, model: str = "gemini-2.5-flash", api_key: Optional[str] = None):
+    def __init__(self, model: str = "gemini-3.5-flash-lite", api_key: Optional[str] = None):
         self.model = model
         self.api_key = api_key or os.getenv("GEMINI_API_KEY")
 
@@ -777,6 +834,10 @@ class GeminiChat(LLMInterface):
                 contents=prompt,
                 config=generation_config,
             )
+            candidates = getattr(response, "candidates", None)
+            finish_reason = getattr(candidates[0], "finish_reason", None) if candidates else None
+            if finish_reason == "MAX_TOKENS":
+                print("The query is exceeding the maximum allowed number of tokens")
             # Handle potential None response text
             response_text = response.text
             if response_text is None:
@@ -785,7 +846,7 @@ class GeminiChat(LLMInterface):
             return response_text.strip()
         except Exception as e:
             logger.error(f"Error communicating with Gemini: {e}")
-            return f"Error: Could not get a response from Gemini. Details: {e}"
+            raise ChatError(f"Could not get a response from Gemini. Details: {e}") from e
 
 
 class OpenAIChat(LLMInterface):
@@ -829,11 +890,24 @@ class OpenAIChat(LLMInterface):
             "temperature": kwargs.get("temperature", 0.7),
         }
 
+        # Check if this is an o-series or GPT-5/GPT-6 model (partial match for model names)
+        o_series_models = ["o3", "o3-mini", "o4-mini", "o1", "o3-pro", "o3-deep-research"]
+        # The gpt-5*-chat and gpt-6*-chat variants are not reasoning models
+        is_gpt_reasoning = (
+            any(prefix in self.model for prefix in ("gpt-5", "gpt-6")) and "-chat" not in self.model
+        )
+        is_reasoning_model = is_gpt_reasoning or any(
+            model in self.model for model in o_series_models
+        )
+
         # Handle max_tokens vs max_completion_tokens based on model
         max_tokens = kwargs.get("max_tokens", 1000)
-        if "o3" in self.model or "o4" in self.model or "o1" in self.model:
-            # o-series models use max_completion_tokens
-            params["max_completion_tokens"] = max_tokens
+        if any(name in self.model for name in ("o1", "o3", "o4", "gpt-5", "gpt-6")):
+            # o-series and GPT-5/GPT-6 models use max_completion_tokens. For reasoning models it
+            # also counts reasoning tokens, so the default, meant for the answer, is not
+            # sent to them; a max_tokens the caller passes still is.
+            if "max_tokens" in kwargs or not is_reasoning_model:
+                params["max_completion_tokens"] = max_tokens
             params["temperature"] = 1.0
         else:
             # Other models use max_tokens
@@ -842,9 +916,7 @@ class OpenAIChat(LLMInterface):
         # Handle thinking budget for reasoning models
         thinking_budget = kwargs.get("thinking_budget")
         if thinking_budget and thinking_budget in ["low", "medium", "high"]:
-            # Check if this is an o-series model (partial match for model names)
-            o_series_models = ["o3", "o3-mini", "o4-mini", "o1", "o3-pro", "o3-deep-research"]
-            if any(model in self.model for model in o_series_models):
+            if is_reasoning_model:
                 # Use the correct OpenAI reasoning parameter format
                 params["reasoning_effort"] = thinking_budget
                 logger.info(f"Applied reasoning_effort={thinking_budget} to model {self.model}")
@@ -862,15 +934,13 @@ class OpenAIChat(LLMInterface):
 
         try:
             response = cast(Any, self.client.chat.completions).create(**params)
-            print(
-                f"Total tokens = {response.usage.total_tokens}, prompt tokens = {response.usage.prompt_tokens}, completion tokens = {response.usage.completion_tokens}"
-            )
+            _report_token_usage(response.usage, print)
             if response.choices[0].finish_reason == "length":
                 print("The query is exceeding the maximum allowed number of tokens")
-            return response.choices[0].message.content.strip()
+            return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with OpenAI: {e}")
-            return f"Error: Could not get a response from OpenAI. Details: {e}"
+            raise ChatError(f"Could not get a response from OpenAI. Details: {e}") from e
 
 
 class AnthropicChat(LLMInterface):
@@ -929,8 +999,12 @@ class AnthropicChat(LLMInterface):
 
             response = self.client.messages.create(**params)
 
-            # Extract text from response
-            response_text = response.content[0].text
+            # Extract text from response. Models with thinking enabled return
+            # non-text blocks (e.g. "thinking") before the text, so join only
+            # the text blocks instead of reading content[0].
+            response_text = "".join(
+                block.text for block in response.content if getattr(block, "type", None) == "text"
+            )
 
             # Log token usage
             print(
@@ -945,7 +1019,7 @@ class AnthropicChat(LLMInterface):
             return response_text.strip()
         except Exception as e:
             logger.error(f"Error communicating with Anthropic: {e}")
-            return f"Error: Could not get a response from Anthropic. Details: {e}"
+            raise ChatError(f"Could not get a response from Anthropic. Details: {e}") from e
 
 
 class MiniMaxChat(LLMInterface):
@@ -1005,15 +1079,13 @@ class MiniMaxChat(LLMInterface):
 
         try:
             response = cast(Any, self.client.chat.completions).create(**params)
-            print(
-                f"Total tokens = {response.usage.total_tokens}, prompt tokens = {response.usage.prompt_tokens}, completion tokens = {response.usage.completion_tokens}"
-            )
+            _report_token_usage(response.usage, print)
             if response.choices[0].finish_reason == "length":
                 print("The query is exceeding the maximum allowed number of tokens")
-            return response.choices[0].message.content.strip()
+            return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with MiniMax: {e}")
-            return f"Error: Could not get a response from MiniMax. Details: {e}"
+            raise ChatError(f"Could not get a response from MiniMax. Details: {e}") from e
 
 
 class NovitaChat(LLMInterface):
@@ -1075,15 +1147,13 @@ class NovitaChat(LLMInterface):
 
         try:
             response = cast(Any, self.client.chat.completions).create(**params)
-            logger.info(
-                f"Total tokens = {response.usage.total_tokens}, prompt tokens = {response.usage.prompt_tokens}, completion tokens = {response.usage.completion_tokens}"
-            )
+            _report_token_usage(response.usage, logger.info)
             if response.choices[0].finish_reason == "length":
                 logger.warning("The query is exceeding the maximum allowed number of tokens")
-            return response.choices[0].message.content.strip()
+            return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with Novita: {e}")
-            return f"Error: Could not get a response from Novita. Details: {e}"
+            raise ChatError(f"Could not get a response from Novita. Details: {e}") from e
 
 
 class AtlasCloudChat(LLMInterface):
@@ -1134,15 +1204,13 @@ class AtlasCloudChat(LLMInterface):
 
         try:
             response = cast(Any, self.client.chat.completions).create(**params)
-            logger.info(
-                f"Total tokens = {response.usage.total_tokens}, prompt tokens = {response.usage.prompt_tokens}, completion tokens = {response.usage.completion_tokens}"
-            )
+            _report_token_usage(response.usage, logger.info)
             if response.choices[0].finish_reason == "length":
                 logger.warning("The query is exceeding the maximum allowed number of tokens")
-            return response.choices[0].message.content.strip()
+            return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with Atlas Cloud: {e}")
-            return f"Error: Could not get a response from Atlas Cloud. Details: {e}"
+            raise ChatError(f"Could not get a response from Atlas Cloud. Details: {e}") from e
 
 
 class LiteLLMChat(LLMInterface):
@@ -1153,7 +1221,7 @@ class LiteLLMChat(LLMInterface):
     Azure, Groq, OpenRouter, and many more:
         - ``gpt-4o`` -> OpenAI
         - ``anthropic/claude-haiku-4-5`` -> Anthropic
-        - ``gemini/gemini-2.5-flash`` -> Google Gemini
+        - ``gemini/gemini-3.5-flash-lite`` -> Google Gemini
         - ``openrouter/meta-llama/llama-3.1-70b-instruct`` -> OpenRouter
         - ``bedrock/anthropic.claude-3-5-sonnet-20240620-v1:0`` -> AWS Bedrock
 
@@ -1239,15 +1307,13 @@ class LiteLLMChat(LLMInterface):
 
         try:
             response = cast(Any, litellm.completion(**params))
-            print(
-                f"Total tokens = {response.usage.total_tokens}, prompt tokens = {response.usage.prompt_tokens}, completion tokens = {response.usage.completion_tokens}"
-            )
+            _report_token_usage(response.usage, print)
             if response.choices[0].finish_reason == "length":
                 print("The query is exceeding the maximum allowed number of tokens")
-            return response.choices[0].message.content.strip()
+            return (response.choices[0].message.content or "").strip()
         except Exception as e:
             logger.error(f"Error communicating with LiteLLM: {e}")
-            return f"Error: Could not get a response from LiteLLM. Details: {e}"
+            raise ChatError(f"Could not get a response from LiteLLM. Details: {e}") from e
 
 
 class SimulatedChat(LLMInterface):
@@ -1301,13 +1367,18 @@ def get_llm(llm_config: Optional[dict[str, Any]] = None) -> LLMInterface:
             base_url=llm_config.get("base_url"),
         )
     elif llm_type == "gemini":
-        return GeminiChat(model=model or "gemini-2.5-flash", api_key=llm_config.get("api_key"))
+        return GeminiChat(model=model or "gemini-3.5-flash-lite", api_key=llm_config.get("api_key"))
     elif llm_type == "anthropic":
-        return AnthropicChat(
-            model=model or "claude-3-5-sonnet-20241022",
-            api_key=llm_config.get("api_key"),
-            base_url=llm_config.get("base_url"),
-        )
+        # The default model is AnthropicChat's signature default and nothing else.
+        # Naming it here as well is what let the two drift apart: the factory went on
+        # building a model Anthropic had retired long after the class had moved off it.
+        anthropic_kwargs: dict[str, Any] = {
+            "api_key": llm_config.get("api_key"),
+            "base_url": llm_config.get("base_url"),
+        }
+        if model:
+            anthropic_kwargs["model"] = model
+        return AnthropicChat(**anthropic_kwargs)
     elif llm_type == "minimax":
         return MiniMaxChat(
             model=model or "MiniMax-M2.5",

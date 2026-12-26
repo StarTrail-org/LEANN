@@ -45,7 +45,10 @@ def _deterministic_direct_embeddings(
     mode="sentence-transformers",
     is_build=False,
     provider_options=None,
+    *,
+    is_query=False,
 ):
+    del is_query
     return _deterministic_embeddings(
         chunks,
         model_name,

@@ -169,9 +169,12 @@ Requires Python 3.10+ (uses PEP 604 union syntax `X | Y`).
 - Welcome everyone to add more, and the craziest feature you want to put here! If people want some feature, all put there.
 
 ## Changelog (for contributors)
-- Maintain `docs/CHANGELOG.md` — append-only log of major changes (new features, breaking changes, important fixes).
-- Format: `## YYYY-MM-DD: <short summary>` followed by bullet points.
-- Update the changelog when merging significant PRs or completing notable work.
+- **Never edit `docs/CHANGELOG.md` in a pull request.** It is assembled at release time, and CI rejects a PR that edits it directly.
+- Instead add one file: `docs/changelog.d/<YYYY-MM-DD>-<short-slug>.md`.
+- Format inside that file is unchanged: `## YYYY-MM-DD: <short summary>` followed by bullet points. The date in the filename must match the date in the heading.
+- Add one for significant changes only (new features, breaking changes, important fixes) — the same bar as before.
+- Check it with `python scripts/changelog.py check`; release with `python scripts/changelog.py release`.
+- Why one file per PR: `CHANGELOG.md` is append-only, so two PRs that both add an entry touch the same lines and conflict even when their code does not. That made the review queue quadratic — in December 2026 it put eleven open PRs in `CONFLICTING` at once. See `docs/changelog.d/README.md`.
 - See `docs/CONTRIBUTING.md` for full contributor workflow (conventional commits, PR process, CI).
 
 ## Personal Dev Notes (gitignored)

@@ -62,6 +62,7 @@ def get_model_token_limit(
     model_name: str,
     base_url: Optional[str] = None,
     default: int = 2048,
+    provider: Optional[str] = None,
 ) -> int:
     """
     Get token limit for a given embedding model.
@@ -72,6 +73,7 @@ def get_model_token_limit(
         model_name: Name of the embedding model
         base_url: Base URL of the embedding server (for dynamic discovery)
         default: Default token limit if model not found
+        provider: Optional embedding provider/mode (e.g. "ollama") to bypass URL heuristics
 
     Returns:
         Token limit for the model in tokens
@@ -85,8 +87,9 @@ def get_model_token_limit(
 
     # Try Ollama dynamic discovery if base_url provided
     if base_url:
-        # Detect Ollama servers by port or "ollama" in URL
-        if "11434" in base_url or "ollama" in base_url.lower():
+        # Detect Ollama servers by explicit provider, default port, or "ollama" in URL
+        is_ollama = (provider or "").lower() == "ollama"
+        if is_ollama or "11434" in base_url or "ollama" in base_url.lower():
             limit = _query_ollama_context_limit(model_name, base_url)
             if limit:
                 _token_limit_cache[cache_key] = limit
@@ -95,7 +98,7 @@ def get_model_token_limit(
         # Try LM Studio SDK discovery
         if "1234" in base_url or "lmstudio" in base_url.lower() or "lm.studio" in base_url.lower():
             # Convert HTTP to WebSocket URL
-            ws_url = base_url.replace("https://", "wss://").replace("http://", "ws://")
+            ws_url = base_url.rstrip("/").replace("https://", "wss://").replace("http://", "ws://")
             # Remove /v1 suffix if present
             if ws_url.endswith("/v1"):
                 ws_url = ws_url[:-3]
@@ -165,7 +168,12 @@ def truncate_to_token_limit(texts: list[str], token_limit: int) -> list[str]:
     max_original_length = 0
 
     for i, text in enumerate(texts):
-        tokens = enc.encode(text)
+        # Encode literal special-token spellings (e.g. "<|endoftext|>") as
+        # ordinary text: tiktoken defaults to disallowed_special="all", which
+        # raises ValueError on such spellings and would abort the whole
+        # embedding batch. The chunking side already passes
+        # disallowed_special=() (see chunking_utils.py).
+        tokens = enc.encode(text, disallowed_special=())
         original_length = len(tokens)
 
         if original_length <= token_limit:
@@ -245,8 +253,12 @@ def _query_ollama_context_limit(model_name: str, base_url: str) -> Optional[int]
     try:
         import requests
 
+        ollama_base = base_url.rstrip("/")
+        if ollama_base.endswith("/v1"):
+            ollama_base = ollama_base[:-3]
+
         response = requests.post(
-            f"{base_url}/api/show",
+            f"{ollama_base}/api/show",
             json={"name": model_name},
             timeout=5,
         )
@@ -277,20 +289,21 @@ def _query_lmstudio_context_limit(model_name: str, base_url: str) -> Optional[in
     """
     # Inline JavaScript using @lmstudio/sdk
     # Note: Load model temporarily for metadata, then unload to respect JIT auto-evict
-    js_code = f"""
-    const {{ LMStudioClient }} = require('@lmstudio/sdk');
-    (async () => {{
-        try {{
-            const client = new LMStudioClient({{ baseUrl: '{base_url}' }});
-            const model = await client.embedding.load('{model_name}', {{ verbose: false }});
+    js_code = """
+    const { LMStudioClient } = require('@lmstudio/sdk');
+    const [baseUrl, modelName] = process.argv.slice(1);
+    (async () => {
+        try {
+            const client = new LMStudioClient({ baseUrl });
+            const model = await client.embedding.load(modelName, { verbose: false });
             const contextLength = await model.getContextLength();
             await model.unload();  // Unload immediately to respect JIT auto-evict settings
-            console.log(JSON.stringify({{ contextLength, identifier: '{model_name}' }}));
-        }} catch (error) {{
-            console.error(JSON.stringify({{ error: error.message }}));
+            console.log(JSON.stringify({ contextLength, identifier: modelName }));
+        } catch (error) {
+            console.error(JSON.stringify({ error: error.message }));
             process.exit(1);
-        }}
-    }})();
+        }
+    })();
     """
 
     try:
@@ -319,7 +332,7 @@ def _query_lmstudio_context_limit(model_name: str, base_url: str) -> Optional[in
             pass
 
         result = subprocess.run(
-            ["node", "-e", js_code],
+            ["node", "-e", js_code, "--", base_url, model_name],
             capture_output=True,
             text=True,
             timeout=10,
@@ -333,7 +346,11 @@ def _query_lmstudio_context_limit(model_name: str, base_url: str) -> Optional[in
         data = json.loads(result.stdout)
         context_length = data.get("contextLength")
 
-        if context_length and context_length > 0:
+        if (
+            isinstance(context_length, int)
+            and not isinstance(context_length, bool)
+            and context_length > 0
+        ):
             logger.info(f"LM Studio SDK detected {model_name} context length: {context_length}")
             return context_length
 
@@ -461,6 +478,8 @@ def compute_embeddings(
     manual_tokenize: bool = False,
     max_length: int = 512,
     provider_options: Optional[dict[str, Any]] = None,
+    *,
+    is_query: bool = False,
 ) -> np.ndarray:
     """
     Unified embedding computation entry point
@@ -472,6 +491,7 @@ def compute_embeddings(
         is_build: Whether this is a build operation (shows progress bar)
         batch_size: Batch size for processing
         adaptive_optimization: Whether to use adaptive optimization based on batch size
+        is_query: Whether the texts are search queries (used by Gemini)
 
     Returns:
         Normalized embeddings array, shape: (len(texts), embedding_dim)
@@ -526,7 +546,7 @@ def compute_embeddings(
             provider_options=provider_options,
         )
     elif mode == "gemini":
-        return compute_embeddings_gemini(texts, model_name, is_build=is_build)
+        return compute_embeddings_gemini(texts, model_name, is_build=is_build, is_query=is_query)
     else:
         raise ValueError(f"Unsupported embedding mode: {mode}")
 
@@ -984,7 +1004,7 @@ def compute_embeddings_openai(
         texts = [f"{prompt_template}{text}" for text in texts]
 
     # Query token limit and apply truncation
-    token_limit = get_model_token_limit(model_name, base_url=effective_base_url)
+    token_limit = get_model_token_limit(model_name, base_url=resolved_base_url)
     logger.info(f"Using token limit: {token_limit} for model '{model_name}'")
     texts = truncate_to_token_limit(texts, token_limit)
 
@@ -1015,6 +1035,14 @@ def compute_embeddings_openai(
         max_batch_size = min(max_batch_size, 10)
         logger.info(
             "Detected DashScope OpenAI-compatible base_url; capping embedding batch_size to %d.",
+            max_batch_size,
+        )
+
+    # AssetFeed's embeddings endpoint accepts at most 64 inputs per request.
+    if "api.assetfeed.com" in (resolved_base_url or ""):
+        max_batch_size = min(max_batch_size, 64)
+        logger.info(
+            "Detected AssetFeed OpenAI-compatible base_url; capping embedding batch_size to %d.",
             max_batch_size,
         )
 
@@ -1303,7 +1331,7 @@ def compute_embeddings_ollama(
         texts = [f"{prompt_template}{text}" for text in texts]
 
     # Get model token limit and apply truncation before batching
-    token_limit = get_model_token_limit(model_name, base_url=resolved_host)
+    token_limit = get_model_token_limit(model_name, base_url=resolved_host, provider="ollama")
     logger.info(f"Model '{model_name}' token limit: {token_limit}")
 
     # Apply truncation to all texts before batch processing
@@ -1460,7 +1488,11 @@ def compute_embeddings_ollama(
 
 
 def compute_embeddings_gemini(
-    texts: list[str], model_name: str = "text-embedding-004", is_build: bool = False
+    texts: list[str],
+    model_name: str = "text-embedding-004",
+    is_build: bool = False,
+    *,
+    is_query: bool = False,
 ) -> np.ndarray:
     """
     Compute embeddings using Google Gemini API.
@@ -1468,7 +1500,8 @@ def compute_embeddings_gemini(
     Args:
         texts: List of texts to compute embeddings for
         model_name: Gemini model name (default: "text-embedding-004")
-        is_build: Whether this is a build operation (shows progress bar)
+        is_build: Whether this is a build operation
+        is_query: Whether the texts are search queries
 
     Returns:
         Embeddings array, shape: (len(texts), embedding_dim)
@@ -1513,18 +1546,26 @@ def compute_embeddings_gemini(
         # Fallback when tqdm is not available
         batch_iterator = range(0, len(texts), max_batch_size)
 
+    task_type = "RETRIEVAL_QUERY" if is_query else "RETRIEVAL_DOCUMENT"
     for i in batch_iterator:
         batch_texts = texts[i : i + max_batch_size]
 
         try:
-            # Use the embed_content method from the new Google GenAI SDK
+            # One Content per text: gemini-embedding-2 aggregates a plain list of
+            # strings into a single embedding instead of one per input.
             response = client.models.embed_content(
                 model=model_name,
-                contents=batch_texts,
-                config=genai.types.EmbedContentConfig(
-                    task_type="RETRIEVAL_DOCUMENT"  # For document embedding
-                ),
+                contents=[
+                    genai.types.Content(parts=[genai.types.Part(text=text)]) for text in batch_texts
+                ],
+                config=genai.types.EmbedContentConfig(task_type=task_type),
             )
+
+            if len(response.embeddings) != len(batch_texts):
+                raise RuntimeError(
+                    f"Gemini API returned {len(response.embeddings)} embedding(s) "
+                    f"for {len(batch_texts)} input(s)"
+                )
 
             # Extract embeddings from response
             for embedding_data in response.embeddings:

@@ -248,7 +248,11 @@ class BaseSearcher(LeannBackendSearcherInterface, ABC):
             or "mips"
         )
 
-        search_provider_options = self._search_provider_options()
+        # The server embeds passages with the document template the index was built with,
+        # and leaves it off the query text it is sent.
+        server_provider_options = {
+            k: v for k, v in self.embedding_options.items() if k != "query_prompt_template"
+        }
 
         server_started, actual_port = self.embedding_server_manager.start_server(
             port=port if port is not None else 5557,
@@ -259,10 +263,13 @@ class BaseSearcher(LeannBackendSearcherInterface, ABC):
             enable_warmup=kwargs.get("enable_warmup", self.enable_warmup),
             use_daemon=kwargs.get("use_daemon", self.use_daemon),
             daemon_ttl_seconds=kwargs.get("daemon_ttl_seconds", self.daemon_ttl_seconds),
-            provider_options=search_provider_options,
+            provider_options=server_provider_options,
         )
         if not server_started:
-            raise RuntimeError(f"Failed to start embedding server on port {actual_port}")
+            # Raised rather than logged: the CLI points fd 2 at /dev/null during a search.
+            message = f"Failed to start embedding server on port {actual_port}"
+            output = self.embedding_server_manager.daemon_startup_output()
+            raise RuntimeError(f"{message}\n{output}" if output else message)
 
         # Remember port so the reusable ZMQ client can reconnect only when needed.
         # Do not connect here — the server may still be warming; connect on first send.
@@ -338,6 +345,7 @@ class BaseSearcher(LeannBackendSearcherInterface, ABC):
             self.embedding_model,
             embedding_mode,
             provider_options=self._search_provider_options(),
+            is_query=True,
         )
 
         # Cache the result (use original query before template)

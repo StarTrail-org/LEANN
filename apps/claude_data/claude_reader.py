@@ -125,7 +125,10 @@ class ClaudeReader(BaseReader):
 
         # Look for messages in various possible structures
         message_sources = []
-        if "messages" in conv_data:
+        if "chat_messages" in conv_data:
+            # The official claude.ai export. The key can hold null instead of a list.
+            message_sources = conv_data["chat_messages"] or []
+        elif "messages" in conv_data:
             message_sources = conv_data["messages"]
         elif "chat" in conv_data:
             message_sources = conv_data["chat"]
@@ -150,6 +153,30 @@ class ClaudeReader(BaseReader):
 
         return {"title": title, "messages": messages, "timestamp": timestamp}
 
+    @staticmethod
+    def _content_to_text(value: Any) -> str:
+        """
+        Convert a message field to plain text.
+
+        Args:
+            value: A string, or a list of content blocks such as {"type": "text", "text": "..."}
+
+        Returns:
+            The text. For a list, only text blocks count: thinking and tool blocks are left out
+        """
+        if not value:
+            return ""
+        if not isinstance(value, list):
+            return str(value)
+
+        parts = []
+        for block in value:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("type") == "text":
+                parts.append(block.get("text") or "")
+        return "\n\n".join(part for part in parts if part.strip())
+
     def _extract_message_from_json(self, msg_data: dict) -> dict | None:
         """
         Extract message data from a JSON message object.
@@ -168,7 +195,9 @@ class ClaudeReader(BaseReader):
         content_fields = ["content", "text", "message", "body"]
         for field in content_fields:
             if msg_data.get(field):
-                content = str(msg_data[field])
+                # Stop even if there is no text: when a message has only tool blocks, the
+                # export's "text" field can hold a "block is not supported" placeholder.
+                content = self._content_to_text(msg_data[field])
                 break
 
         if not content or len(content.strip()) < 3:

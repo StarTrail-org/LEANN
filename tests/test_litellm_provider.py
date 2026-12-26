@@ -137,6 +137,26 @@ class TestLiteLLMChat:
         assert result == "Hello from LiteLLM!"
         m.assert_called_once()
 
+    def test_ask_without_usage_returns_response(self):
+        from leann.chat import LiteLLMChat
+
+        response = _make_response("Hello from LiteLLM!")
+        response.usage = None
+        with patch("litellm.completion", return_value=response):
+            result = LiteLLMChat(model="gpt-4o").ask("Hello")
+
+        assert result == "Hello from LiteLLM!"
+
+    def test_ask_reports_usage_counts(self, capsys):
+        from leann.chat import LiteLLMChat
+
+        with patch("litellm.completion", return_value=_make_response("Hello from LiteLLM!")):
+            LiteLLMChat(model="gpt-4o").ask("Hello")
+
+        assert "Total tokens = 100, prompt tokens = 50, completion tokens = 50" in (
+            capsys.readouterr().out
+        )
+
     def test_ask_sets_drop_params_by_default(self):
         from leann.chat import LiteLLMChat
 
@@ -207,13 +227,13 @@ class TestLiteLLMChat:
         assert "thinking_budget" not in call_kwargs
 
     def test_ask_handles_error(self):
-        from leann.chat import LiteLLMChat
+        from leann.chat import ChatError, LiteLLMChat
 
-        with patch("litellm.completion", side_effect=Exception("API error")):
-            result = LiteLLMChat(model="gpt-4o").ask("Hello")
-
-        assert "Error" in result
-        assert "LiteLLM" in result
+        with (
+            patch("litellm.completion", side_effect=Exception("API error")),
+            pytest.raises(ChatError, match="LiteLLM"),
+        ):
+            LiteLLMChat(model="gpt-4o").ask("Hello")
 
 
 class TestGetLLMFactory:

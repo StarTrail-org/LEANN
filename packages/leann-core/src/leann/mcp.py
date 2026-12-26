@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import io
 import json
 import subprocess
 import sys
@@ -46,6 +47,14 @@ def _make_result(request_id, content_text):
         "id": request_id,
         "result": {"content": [{"type": "text", "text": content_text}]},
     }
+
+
+def _make_tool_error(request_id, message):
+    """Report a failed tool call. ``isError`` is how MCP tells a client (and its model) that
+    the text describes a failure and is not the tool's output."""
+    response = _make_result(request_id, message)
+    response["result"]["isError"] = True
+    return response
 
 
 def _make_error(request_id, message):
@@ -125,8 +134,7 @@ TOOLS = [
                 "backend_name": {
                     "type": "string",
                     "enum": ["hnsw", "ivf"],
-                    "default": "ivf",
-                    "description": "Index backend. 'ivf' supports incremental updates (recommended). 'hnsw' is faster for search but limited incremental support.",
+                    "description": "Index backend. 'ivf' supports incremental updates (recommended). 'hnsw' is faster for search but limited incremental support. Defaults to the backend of the existing index, and to 'ivf' for a new one.",
                 },
                 "force": {
                     "type": "boolean",
@@ -161,31 +169,35 @@ def handle_search(request_id, args):
     index_name = args.get("index_name", "")
     query = args.get("query", "")
     if not index_name or not query:
-        return _make_result(request_id, "Error: Both index_name and query are required.")
+        return _make_tool_error(request_id, "Error: Both index_name and query are required.")
 
     top_k = args.get("top_k", 5)
     complexity = args.get("complexity", 32)
 
     rc, stdout, stderr = _run_leann(
         "search",
-        index_name,
-        query,
         f"--top-k={top_k}",
         f"--complexity={complexity}",
         "--json",
         "--show-metadata",
         "--non-interactive",
+        # Everything after "--" is positional, so a query such as "--no-recompute" is not
+        # taken for an option.
+        "--",
+        index_name,
+        query,
     )
 
     if rc != 0:
-        return _make_result(request_id, f"Search failed: {stderr.strip()}")
+        return _make_tool_error(request_id, f"Search failed: {stderr.strip()}")
 
     # Parse JSON results and format for code context
     try:
         results = json.loads(stdout)
     except json.JSONDecodeError:
-        # Fallback to raw output if --json isn't available
-        return _make_result(
+        # With --json the CLI prints an array on success, so anything else is a message
+        # such as "Index 'x' not found", which it prints with exit code 0.
+        return _make_tool_error(
             request_id, stdout if stdout.strip() else f"Search failed: {stderr.strip()}"
         )
 
@@ -207,14 +219,14 @@ def handle_search(request_id, args):
 def handle_list(request_id):
     rc, stdout, stderr = _run_leann("list")
     if rc != 0:
-        return _make_result(request_id, f"Error listing indexes: {stderr.strip()}")
+        return _make_tool_error(request_id, f"Error listing indexes: {stderr.strip()}")
     return _make_result(request_id, stdout)
 
 
 def handle_build(request_id, args):
     docs = args.get("docs", [])
     if not docs:
-        return _make_result(
+        return _make_tool_error(
             request_id, "Error: 'docs' parameter is required (list of file paths or directories)."
         )
 
@@ -226,35 +238,36 @@ def handle_build(request_id, args):
 
     cmd.extend(["--docs", *docs])
 
-    backend = args.get("backend_name", "ivf")
-    cmd.extend([f"--backend-name={backend}"])
-
     if args.get("force", False):
         cmd.append("--force")
 
-    # Auto-detect embedding model from existing index to ensure incremental
-    # updates use the same model (avoids mismatch with CLI default).
-    if index_name:
-        import json as _json
-
-        meta_path = _working_dir() / ".leann" / "indexes" / index_name / "documents.leann.meta.json"
-        if meta_path.exists():
-            try:
-                with open(meta_path, encoding="utf-8") as f:
-                    meta = _json.load(f)
-                existing_model = meta.get("embedding_model")
-                existing_mode = meta.get("embedding_mode")
-                if existing_model:
-                    cmd.extend([f"--embedding-model={existing_model}"])
-                if existing_mode:
-                    cmd.extend([f"--embedding-mode={existing_mode}"])
-            except (OSError, ValueError):
-                pass
+    # Auto-detect backend and embedding model from existing index to ensure incremental
+    # updates use the same ones (avoids mismatch with the defaults: the CLI cannot add to
+    # an index built with another backend).
+    backend = args.get("backend_name")
+    # Without a name, the CLI takes the name of the directory it runs in.
+    existing_name = index_name or _working_dir().resolve().name
+    meta_path = _working_dir() / ".leann" / "indexes" / existing_name / "documents.leann.meta.json"
+    if meta_path.exists():
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+            if backend is None:
+                backend = meta.get("backend_name")
+            existing_model = meta.get("embedding_model")
+            existing_mode = meta.get("embedding_mode")
+            if existing_model:
+                cmd.extend([f"--embedding-model={existing_model}"])
+            if existing_mode:
+                cmd.extend([f"--embedding-mode={existing_mode}"])
+        except (OSError, ValueError):
+            pass
+    cmd.extend([f"--backend-name={backend or 'ivf'}"])
 
     rc, stdout, stderr = _run_leann(*cmd, timeout=600)
 
     if rc != 0:
-        return _make_result(request_id, f"Build failed:\n{stderr.strip()}\n{stdout.strip()}")
+        return _make_tool_error(request_id, f"Build failed:\n{stderr.strip()}\n{stdout.strip()}")
 
     return _make_result(request_id, stdout if stdout.strip() else "Build completed successfully.")
 
@@ -262,7 +275,7 @@ def handle_build(request_id, args):
 def handle_status(request_id, args):
     index_name = args.get("index_name", "")
     if not index_name:
-        return _make_result(request_id, "Error: index_name is required.")
+        return _make_tool_error(request_id, "Error: index_name is required.")
 
     # Check standard location
     leann_dir = _working_dir() / ".leann" / "indexes" / index_name
@@ -270,19 +283,19 @@ def handle_status(request_id, args):
     passages_path = leann_dir / "documents.leann.passages.jsonl"
 
     if not meta_path.exists():
-        return _make_result(request_id, f"Index '{index_name}' not found at {leann_dir}")
+        return _make_tool_error(request_id, f"Index '{index_name}' not found at {leann_dir}")
 
     try:
-        with open(meta_path) as f:
+        with open(meta_path, encoding="utf-8") as f:
             meta = json.load(f)
     except Exception as e:
-        return _make_result(request_id, f"Error reading index metadata: {e}")
+        return _make_tool_error(request_id, f"Error reading index metadata: {e}")
 
     # Count passages
     num_chunks = 0
     file_paths = set()
     if passages_path.exists():
-        with open(passages_path) as f:
+        with open(passages_path, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -378,7 +391,7 @@ def handle_request(request):
             else:
                 return _make_error(request_id, f"Unknown tool: {tool_name}")
         except subprocess.TimeoutExpired:
-            return _make_result(request_id, "Error: Command timed out.")
+            return _make_tool_error(request_id, "Error: Command timed out.")
         except Exception as e:
             return _make_error(request_id, str(e))
 
@@ -407,6 +420,11 @@ def main():
     )
     cli_args = parser.parse_args()
     _base_dir = cli_args.base_dir
+
+    # MCP messages are UTF-8, but before Python 3.15 Windows decodes piped stdin with the
+    # ANSI code page (cp1252, GBK, ...), which garbles non-ASCII queries and index names.
+    if isinstance(sys.stdin, io.TextIOWrapper):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
 
     for line in sys.stdin:
         try:

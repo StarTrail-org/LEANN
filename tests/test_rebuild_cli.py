@@ -3,6 +3,7 @@ import json
 import pickle
 from pathlib import Path
 
+import numpy as np
 import pytest
 from leann.cli import LeannCLI
 
@@ -148,7 +149,32 @@ def test_reconstruct_build_args_falls_back_to_metadata_and_sync_config(tmp_path,
     assert parsed.compact is True
     assert parsed.recompute is False
     assert parsed.embedding_host == "http://ollama.example:11434"
+    # No recorded passage_id_scheme: the replayed build keeps the sequential default.
+    assert parsed.id_scheme == "sequential"
     assert parsed.embedding_prompt_template == "passage: "
+
+
+def test_reconstruct_build_args_accepts_explicit_files_only(tmp_path, monkeypatch):
+    # `leann build --docs a.md b.md` records the files under "files" and leaves "roots" empty.
+    monkeypatch.chdir(tmp_path)
+    doc = tmp_path / "notes.md"
+    doc.write_text("note", encoding="utf-8")
+
+    cli = LeannCLI()
+    index_dir = tmp_path / ".leann" / "indexes" / "files-only"
+    index_dir.mkdir(parents=True)
+    (index_dir / "documents.leann.meta.json").write_text(
+        json.dumps({"backend_name": "hnsw"}), encoding="utf-8"
+    )
+    (index_dir / "sync_roots.json").write_text(
+        json.dumps({"directories": [], "files": [str(doc)], "roots": []}),
+        encoding="utf-8",
+    )
+
+    reconstructed = cli._reconstruct_build_args("files-only")
+
+    assert reconstructed is not None
+    assert cli.create_parser().parse_args(reconstructed).docs == [str(doc)]
 
 
 def test_successful_full_build_persists_rebuild_config(tmp_path, monkeypatch):
@@ -346,3 +372,89 @@ def test_full_rebuild_failure_preserves_existing_index(tmp_path, monkeypatch):
         path: path.read_bytes() for path in (meta_path, passages_file, offset_file)
     } == original_artifacts
     assert not list(index_dir.parent.glob(".sample.rebuild-*"))
+
+
+@pytest.mark.parametrize("scheme", ["content-hash", "sequential"])
+def test_reconstruct_build_args_keeps_passage_id_scheme(tmp_path, monkeypatch, scheme):
+    # `leann rebuild` and `leann watch` replay the build through these args; without
+    # --id-scheme the parser default (sequential) renumbered a content-hash index.
+    monkeypatch.chdir(tmp_path)
+    docs_root = tmp_path / "docs"
+    docs_root.mkdir()
+
+    cli = LeannCLI()
+    index_dir = tmp_path / ".leann" / "indexes" / "hashed"
+    index_dir.mkdir(parents=True)
+    (index_dir / "documents.leann.meta.json").write_text(
+        json.dumps({"backend_name": "hnsw", "passage_id_scheme": scheme}), encoding="utf-8"
+    )
+    (index_dir / "sync_roots.json").write_text(
+        json.dumps({"roots": [str(docs_root)]}), encoding="utf-8"
+    )
+
+    reconstructed = cli._reconstruct_build_args("hashed", force=True)
+
+    assert reconstructed is not None
+    assert cli.create_parser().parse_args(reconstructed).id_scheme == scheme
+
+
+def test_rebuild_keeps_backend_options_after_an_update_without_them(tmp_path, monkeypatch):
+    # The update records its own command's options, None for each one it was not given, while
+    # the index keeps the graph that the options of its first build made.
+    monkeypatch.chdir(tmp_path)
+    docs_root = tmp_path / "docs"
+    docs_root.mkdir()
+    (docs_root / "first.md").write_text("alpine lakes freeze", encoding="utf-8")
+
+    def embed(texts, *_args, **_kwargs):
+        return np.array([[len(text), 1.0] for text in texts], dtype=np.float32)
+
+    monkeypatch.setattr("leann.api.compute_embeddings", embed)
+    cli = LeannCLI()
+    monkeypatch.setattr(cli, "register_project_dir", lambda: None)
+    build = ["build", "sample", "--docs", str(docs_root)]
+    options = ["--graph-degree", "16", "--complexity", "96", "--num-threads", "2"]
+    options += ["--no-recompute"]
+
+    def run(arguments):
+        asyncio.run(cli.build_index(cli.create_parser().parse_args(arguments)))
+
+    run([*build, *options])
+    (docs_root / "second.md").write_text("coral reefs grow slowly", encoding="utf-8")
+    run(build)
+
+    index_dir = tmp_path / ".leann" / "indexes" / "sample"
+    meta = json.loads((index_dir / "documents.leann.meta.json").read_text(encoding="utf-8"))
+    assert meta["total_passages"] == 2
+    assert meta["backend_kwargs"]["graph_degree"] == 16
+    assert meta["is_pruned"] is False
+
+    replayed = cli.create_parser().parse_args(cli._reconstruct_build_args("sample", force=True))
+    assert (replayed.graph_degree, replayed.complexity, replayed.num_threads) == (16, 96, 2)
+    assert replayed.recompute is False
+
+
+@pytest.mark.parametrize("flag, recompute", [([], True), (["--no-recompute"], False)])
+def test_rebuild_follows_an_update_that_asks_for_no_recompute(
+    tmp_path, monkeypatch, flag, recompute
+):
+    monkeypatch.chdir(tmp_path)
+    docs_root = tmp_path / "docs"
+    docs_root.mkdir()
+    (docs_root / "first.md").write_text("alpine lakes freeze", encoding="utf-8")
+    monkeypatch.setattr(
+        "leann.api.compute_embeddings",
+        lambda texts, *_args, **_kwargs: np.ones((len(texts), 2), dtype=np.float32),
+    )
+    cli = LeannCLI()
+    monkeypatch.setattr(cli, "register_project_dir", lambda: None)
+    # Adding to an index without stored embeddings would start an embedding server.
+    monkeypatch.setattr(cli, "_incremental_add_only", lambda *_args: True)
+    build = ["build", "sample", "--docs", str(docs_root)]
+
+    asyncio.run(cli.build_index(cli.create_parser().parse_args(build)))
+    (docs_root / "second.md").write_text("coral reefs grow slowly", encoding="utf-8")
+    asyncio.run(cli.build_index(cli.create_parser().parse_args([*build, *flag])))
+
+    replayed = cli.create_parser().parse_args(cli._reconstruct_build_args("sample", force=True))
+    assert replayed.recompute is recompute

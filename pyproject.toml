@@ -10,6 +10,7 @@ requires-python = ">=3.10"
 dependencies = [
     "leann-core",
     "leann-backend-hnsw",
+    "leann-backend-ivf",
     "typer>=0.12.3",
     "numpy>=1.26.0",
     "torch",
@@ -48,10 +49,12 @@ dependencies = [
     "pybind11>=3.0.0",
     "pathspec>=0.12.1",
     "nbconvert>=7.16.6",
-    "gitignore-parser>=0.1.12",
+    # cli.py imports handle_negation and rule_from_pattern, which are not documented API;
+    # check that a new release keeps them before raising the cap.
+    "gitignore-parser>=0.1.12,<0.1.14",
     # AST-aware code chunking dependencies
     "astchunk>=0.1.0",
-    "tree-sitter>=0.20.0",
+    "tree-sitter>=0.20.0,!=0.26.0",
     "tree-sitter-python>=0.20.0",
     "tree-sitter-java>=0.20.0",
     "tree-sitter-c-sharp>=0.20.0",
@@ -98,6 +101,7 @@ wechat-exporter = "wechat_exporter.main:main"
 leann-core = { path = "packages/leann-core", editable = true }
 leann-backend-diskann = { path = "packages/leann-backend-diskann", editable = true }
 leann-backend-hnsw = { path = "packages/leann-backend-hnsw", editable = true }
+leann-backend-ivf = { path = "packages/leann-backend-ivf", editable = true }
 leann-backend-flashlib = { path = "packages/leann-backend-flashlib", editable = true }
 leann-backend-flashlib-ivf = { path = "packages/leann-backend-flashlib-ivf", editable = true }
 astchunk = { path = "packages/astchunk-leann", editable = true }
@@ -184,6 +188,13 @@ unresolved-import = "ignore"  # Many optional dependencies
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Tests import from apps/ (e.g. apps.email_data.LEANN_email_reader), which only
+# resolves when the repo root is on sys.path. The `pytest` console script does
+# not put it there -- only `python -m pytest` does -- so without this, collection
+# of tests/test_emlx_reader.py fails with "No module named 'apps'". It happened
+# to work on macOS and Windows runners through an editable-install side effect
+# and broke on every Linux runner. Mirrors [tool.ty.environment] extra-paths.
+pythonpath = ["."]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
