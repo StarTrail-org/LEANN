@@ -248,7 +248,11 @@ class BaseSearcher(LeannBackendSearcherInterface, ABC):
             or "mips"
         )
 
-        search_provider_options = self._search_provider_options()
+        # The server embeds passages with the document template the index was built with,
+        # and leaves it off the query text it is sent.
+        server_provider_options = {
+            k: v for k, v in self.embedding_options.items() if k != "query_prompt_template"
+        }
 
         server_started, actual_port = self.embedding_server_manager.start_server(
             port=port if port is not None else 5557,
@@ -259,7 +263,7 @@ class BaseSearcher(LeannBackendSearcherInterface, ABC):
             enable_warmup=kwargs.get("enable_warmup", self.enable_warmup),
             use_daemon=kwargs.get("use_daemon", self.use_daemon),
             daemon_ttl_seconds=kwargs.get("daemon_ttl_seconds", self.daemon_ttl_seconds),
-            provider_options=search_provider_options,
+            provider_options=server_provider_options,
         )
         if not server_started:
             # Raised rather than logged: the CLI points fd 2 at /dev/null during a search.

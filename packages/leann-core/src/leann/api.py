@@ -101,6 +101,26 @@ _FILTER_SAMPLE = 1000
 
 _CJK_CHARACTERS = "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af"
 _CJK_RUN = re.compile(f"[{_CJK_CHARACTERS}]+")
+# Letters and marks of Thai, Lao, Burmese and Khmer, which put no spaces between words.
+_UNSPACED_CHARACTERS = (
+    "\u0e01-\u0e3a\u0e40-\u0e4e\u0e81-\u0ece\u1000-\u103f\u1050-\u108f\u1780-\u17d3"
+)
+_UNSPACED_RUN = re.compile(f"[{_UNSPACED_CHARACTERS}]+")
+# Characters that do not change which word is meant: Hebrew points, Arabic vowel signs and
+# tatweel, the zero-width joiner, variation selectors, and zero-width spaces in unspaced text.
+_FTS5_IGNORED = re.compile(
+    "[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7"
+    "\u0610-\u061a\u0640\u064b-\u0652\u0656-\u065f\u0670"
+    "\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed"
+    "\u200d\ufe00-\ufe0f]"
+    f"|(?<=[{_UNSPACED_CHARACTERS}])\u200b+(?=[{_UNSPACED_CHARACTERS}])"
+)
+
+# How passages were written to an FTS5 index, stored in its PRAGMA user_version. A search has
+# to read an index the way it was written, so older indexes keep their format until a rebuild.
+_FTS5_FORMAT_PLAIN = 0
+_FTS5_FORMAT_CJK = 1  # CJK n-grams
+_FTS5_FORMAT_MARKS = 2  # also whole words with combining marks, and n-grams for unspaced scripts
 
 
 def _fts5_cjk_ngrams(match: re.Match[str]) -> str:
@@ -117,15 +137,77 @@ def _fts5_cjk_query(query: str) -> str:
     query = unicodedata.normalize("NFC", query)
     # Unicode \w includes CJK, so exclude it from the non-CJK alternative.
     tokens = re.findall(rf"[{_CJK_CHARACTERS}]+|[^\W{_CJK_CHARACTERS}]+", query.lower())
-    terms = []
-    for token in tokens:
-        if _CJK_RUN.fullmatch(token):
-            ngrams = (
-                [token] if len(token) == 1 else [token[i : i + 2] for i in range(len(token) - 1)]
-            )
-            terms.append("(" + " AND ".join(f'"{ngram}"' for ngram in ngrams) + ")")
+    return " OR ".join(_fts5_term(token) for token in tokens)
+
+
+def _fts5_term(token: str) -> str:
+    """Quote a query token, requiring every bigram of a CJK one."""
+    if not _CJK_RUN.fullmatch(token):
+        return f'"{token}"'
+    ngrams = [token] if len(token) == 1 else [token[i : i + 2] for i in range(len(token) - 1)]
+    return "(" + " AND ".join(f'"{ngram}"' for ngram in ngrams) + ")"
+
+
+def _is_combining_mark(char: str) -> bool:
+    return unicodedata.category(char) in ("Mn", "Mc")
+
+
+def _fts5_normalize(text: str) -> str:
+    return _FTS5_IGNORED.sub("", unicodedata.normalize("NFC", text))
+
+
+def _split_letters(text: str) -> list[str]:
+    """Split text into letters, each with the marks that follow it."""
+    letters: list[str] = []
+    for char in text:
+        if letters and _is_combining_mark(char):
+            letters[-1] += char
         else:
-            terms.append(f'"{token}"')
+            letters.append(char)
+    return letters
+
+
+def _fts5_unspaced_ngrams(match: re.Match[str]) -> str:
+    """Expand a run of unspaced text into tokens of one and two letters."""
+    letters = _split_letters(match.group())
+    return f" {' '.join(letters + _letter_pairs(letters))} "
+
+
+def _letter_pairs(letters: list[str]) -> list[str]:
+    return [first + second for first, second in zip(letters, letters[1:])]
+
+
+def _fts5_passage(text: str, text_format: int) -> str:
+    """Prepare a passage for an FTS5 index of the given format."""
+    if text_format >= _FTS5_FORMAT_MARKS:
+        text = _UNSPACED_RUN.sub(_fts5_unspaced_ngrams, _fts5_normalize(text))
+    if text_format >= _FTS5_FORMAT_CJK:
+        text = _CJK_RUN.sub(_fts5_cjk_ngrams, text)
+    return text
+
+
+def _fts5_query(query: str, text_format: int) -> str:
+    """Build a safe FTS5 query for an index of the given format."""
+    if text_format == _FTS5_FORMAT_PLAIN:
+        return " OR ".join(re.sub(r"[^\w\s]", "", query).lower().split())
+    if text_format == _FTS5_FORMAT_CJK:
+        return _fts5_cjk_query(query)
+    # \w does not match combining marks, so blank out everything else here and split on spaces.
+    query = "".join(
+        char if char.isalnum() or char == "_" or _is_combining_mark(char) else " "
+        for char in _fts5_normalize(query).lower()
+    )
+    terms = []
+    ngram_scripts = _CJK_CHARACTERS + _UNSPACED_CHARACTERS
+    for token in re.findall(
+        rf"[{_CJK_CHARACTERS}]+|[{_UNSPACED_CHARACTERS}]+|[^\s{ngram_scripts}]+", query
+    ):
+        if _UNSPACED_RUN.fullmatch(token):
+            # A run can be a whole sentence, so match any of its pairs and let BM25 rank them.
+            letters = _split_letters(token)
+            terms.extend(f'"{pair}"' for pair in _letter_pairs(letters) or letters)
+        else:
+            terms.append(_fts5_term(token))
     return " OR ".join(terms)
 
 
@@ -480,16 +562,19 @@ class Fts5BM25Index(BM25Index):
 
     # SQLite's FTS5 bm25() returns lower-is-better. We negate so the rest of
     # LeannSearcher (and the hybrid fusion math) can keep higher-is-better.
+    # The categories add combining marks (Mn, Mc) to the default token characters.
     _SCHEMA = (
         "CREATE VIRTUAL TABLE bm25_passages USING fts5("
-        "id UNINDEXED, text, tokenize='unicode61 remove_diacritics 2'"
+        "id UNINDEXED, text, "
+        "tokenize=\"unicode61 remove_diacritics 2 categories 'L* N* Co Mn Mc'\""
         ")"
     )
 
     def __init__(self, db_path: str, cjk_ngrams: Optional[bool] = None):
         self._db_path = db_path
         self._conn: Optional[Any] = None
-        self._cjk_ngrams = cjk_ngrams
+        self._new_format = _FTS5_FORMAT_PLAIN if cjk_ngrams is False else _FTS5_FORMAT_MARKS
+        self._text_format = self._new_format
         # Serializes every access to the shared connection (search,
         # update, close). Required because check_same_thread=False only
         # lifts the thread-affinity guard — concurrent cursors on one
@@ -516,8 +601,7 @@ class Fts5BM25Index(BM25Index):
             # nothing about the underlying SQLite; check
             # `PRAGMA compile_options` instead.
             self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
-            if self._cjk_ngrams is None:
-                self._cjk_ngrams = bool(self._conn.execute("PRAGMA user_version").fetchone()[0])
+            self._text_format = self._conn.execute("PRAGMA user_version").fetchone()[0]
         return self._conn
 
     def fit(self, documents: list[dict[str, Any]]) -> None:
@@ -526,23 +610,13 @@ class Fts5BM25Index(BM25Index):
         # Fresh DB every fit — fit() is a one-shot bulk-load.
         if os.path.exists(self._db_path):
             os.unlink(self._db_path)
-        if self._cjk_ngrams is None:
-            self._cjk_ngrams = True
         conn = sqlite3.connect(self._db_path)
         try:
             conn.execute(self._SCHEMA)
-            conn.execute(f"PRAGMA user_version = {int(self._cjk_ngrams)}")
+            conn.execute(f"PRAGMA user_version = {self._new_format}")
             conn.executemany(
                 "INSERT INTO bm25_passages(id, text) VALUES (?, ?)",
-                (
-                    (
-                        d["id"],
-                        _CJK_RUN.sub(_fts5_cjk_ngrams, d.get("text", ""))
-                        if self._cjk_ngrams
-                        else d.get("text", ""),
-                    )
-                    for d in documents
-                ),
+                ((d["id"], _fts5_passage(d.get("text", ""), self._new_format)) for d in documents),
             )
             conn.commit()
         finally:
@@ -557,28 +631,16 @@ class Fts5BM25Index(BM25Index):
             )
             conn.executemany(
                 "INSERT INTO bm25_passages(id, text) VALUES (?, ?)",
-                (
-                    (
-                        d["id"],
-                        _CJK_RUN.sub(_fts5_cjk_ngrams, d.get("text", ""))
-                        if self._cjk_ngrams
-                        else d.get("text", ""),
-                    )
-                    for d in documents
-                ),
+                ((d["id"], _fts5_passage(d.get("text", ""), self._text_format)) for d in documents),
             )
             conn.commit()
 
     def search(self, query: str, top_k: int = 5) -> list["SearchResult"]:
-        # Expand CJK terms to the same n-grams used at index time. Older
-        # databases retain their legacy query behaviour via PRAGMA user_version.
+        # Build the query the way the passages were indexed. Older databases
+        # retain their legacy query behaviour via PRAGMA user_version.
         with self._lock:
             conn = self._connect()
-            if self._cjk_ngrams:
-                fts5_query = _fts5_cjk_query(query)
-            else:
-                terms = re.sub(r"[^\w\s]", "", query).lower().split()
-                fts5_query = " OR ".join(terms)
+            fts5_query = _fts5_query(query, self._text_format)
             if not fts5_query:
                 return []
             rows = conn.execute(
