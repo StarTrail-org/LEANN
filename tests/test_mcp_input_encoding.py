@@ -42,7 +42,12 @@ def test_search_query_reaches_the_cli_unchanged(monkeypatch):
 
     mcp.main()
 
-    assert calls[0][:3] == ("search", "docs", query)
+    # Assert on the positionals after "--" rather than fixed indices: the flags
+    # before it are free to change (and did, when the "--" guard was added), but
+    # the index name and query must arrive last and byte-for-byte unchanged.
+    argv = calls[0]
+    assert argv[0] == "search"
+    assert argv[argv.index("--") + 1 :] == ("docs", query)
 
 
 def test_status_finds_a_non_ascii_index_under_a_legacy_code_page(tmp_path):
