@@ -48,6 +48,14 @@ def _make_result(request_id, content_text):
     }
 
 
+def _make_tool_error(request_id, message):
+    """Report a failed tool call. ``isError`` is how MCP tells a client (and its model) that
+    the text describes a failure and is not the tool's output."""
+    response = _make_result(request_id, message)
+    response["result"]["isError"] = True
+    return response
+
+
 def _make_error(request_id, message):
     return {
         "jsonrpc": "2.0",
@@ -160,7 +168,7 @@ def handle_search(request_id, args):
     index_name = args.get("index_name", "")
     query = args.get("query", "")
     if not index_name or not query:
-        return _make_result(request_id, "Error: Both index_name and query are required.")
+        return _make_tool_error(request_id, "Error: Both index_name and query are required.")
 
     top_k = args.get("top_k", 5)
     complexity = args.get("complexity", 32)
@@ -177,14 +185,15 @@ def handle_search(request_id, args):
     )
 
     if rc != 0:
-        return _make_result(request_id, f"Search failed: {stderr.strip()}")
+        return _make_tool_error(request_id, f"Search failed: {stderr.strip()}")
 
     # Parse JSON results and format for code context
     try:
         results = json.loads(stdout)
     except json.JSONDecodeError:
-        # Fallback to raw output if --json isn't available
-        return _make_result(
+        # With --json the CLI prints an array on success, so anything else is a message
+        # such as "Index 'x' not found", which it prints with exit code 0.
+        return _make_tool_error(
             request_id, stdout if stdout.strip() else f"Search failed: {stderr.strip()}"
         )
 
@@ -206,14 +215,14 @@ def handle_search(request_id, args):
 def handle_list(request_id):
     rc, stdout, stderr = _run_leann("list")
     if rc != 0:
-        return _make_result(request_id, f"Error listing indexes: {stderr.strip()}")
+        return _make_tool_error(request_id, f"Error listing indexes: {stderr.strip()}")
     return _make_result(request_id, stdout)
 
 
 def handle_build(request_id, args):
     docs = args.get("docs", [])
     if not docs:
-        return _make_result(
+        return _make_tool_error(
             request_id, "Error: 'docs' parameter is required (list of file paths or directories)."
         )
 
@@ -255,7 +264,7 @@ def handle_build(request_id, args):
     rc, stdout, stderr = _run_leann(*cmd, timeout=600)
 
     if rc != 0:
-        return _make_result(request_id, f"Build failed:\n{stderr.strip()}\n{stdout.strip()}")
+        return _make_tool_error(request_id, f"Build failed:\n{stderr.strip()}\n{stdout.strip()}")
 
     return _make_result(request_id, stdout if stdout.strip() else "Build completed successfully.")
 
@@ -263,7 +272,7 @@ def handle_build(request_id, args):
 def handle_status(request_id, args):
     index_name = args.get("index_name", "")
     if not index_name:
-        return _make_result(request_id, "Error: index_name is required.")
+        return _make_tool_error(request_id, "Error: index_name is required.")
 
     # Check standard location
     leann_dir = _working_dir() / ".leann" / "indexes" / index_name
@@ -271,13 +280,13 @@ def handle_status(request_id, args):
     passages_path = leann_dir / "documents.leann.passages.jsonl"
 
     if not meta_path.exists():
-        return _make_result(request_id, f"Index '{index_name}' not found at {leann_dir}")
+        return _make_tool_error(request_id, f"Index '{index_name}' not found at {leann_dir}")
 
     try:
         with open(meta_path, encoding="utf-8") as f:
             meta = json.load(f)
     except Exception as e:
-        return _make_result(request_id, f"Error reading index metadata: {e}")
+        return _make_tool_error(request_id, f"Error reading index metadata: {e}")
 
     # Count passages
     num_chunks = 0
@@ -379,7 +388,7 @@ def handle_request(request):
             else:
                 return _make_error(request_id, f"Unknown tool: {tool_name}")
         except subprocess.TimeoutExpired:
-            return _make_result(request_id, "Error: Command timed out.")
+            return _make_tool_error(request_id, "Error: Command timed out.")
         except Exception as e:
             return _make_error(request_id, str(e))
 
