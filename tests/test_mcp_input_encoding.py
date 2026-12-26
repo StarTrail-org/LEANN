@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 from leann import mcp
+from leann.cli import LeannCLI
 
 
 def _tool_call(name, arguments):
@@ -42,7 +43,11 @@ def test_search_query_reaches_the_cli_unchanged(monkeypatch):
 
     mcp.main()
 
-    assert calls[0][:3] == ("search", "docs", query)
+    (command,) = calls
+    args = LeannCLI().create_parser().parse_args(command)
+    assert args.command == "search"
+    assert args.index_name == "docs"
+    assert args.query == query
 
 
 def test_status_finds_a_non_ascii_index_under_a_legacy_code_page(tmp_path):
