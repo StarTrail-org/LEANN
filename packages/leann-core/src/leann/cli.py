@@ -170,6 +170,9 @@ _STEM_FILE_SUFFIXES = (
     ".flashlib_id_map.json",
     ".flashlib_ivf.pt",
     ".flashlib_ivf_id_map.json",
+    "_pq_pivots.bin",
+    "_pq_compressed.bin",
+    "_pq_max_norm.bin",
 )
 
 
@@ -539,6 +542,12 @@ Examples:
             action=argparse.BooleanOptionalAction,
             default=True,
             help="Enable recomputation (default: true)",
+        )
+        build_parser.add_argument(
+            "--pq-bytes",
+            type=int,
+            default=None,
+            help="HNSW only: also store a PQ code of this many bytes per passage, so that search --prune-ratio can skip recomputing the least promising neighbors (default: no PQ codes)",
         )
         build_parser.add_argument(
             "--file-types",
@@ -2367,11 +2376,11 @@ Examples:
 
     @staticmethod
     def _backend_build_options(args) -> dict[str, Any]:
-        """--graph-degree/--complexity/--num-threads when given; otherwise each backend keeps
-        its own default."""
+        """--graph-degree/--complexity/--num-threads/--pq-bytes when given; otherwise each
+        backend keeps its own default."""
         return {
             key: value
-            for key in ("graph_degree", "complexity", "num_threads")
+            for key in ("graph_degree", "complexity", "num_threads", "pq_bytes")
             if (value := getattr(args, key)) is not None
         }
 
@@ -3228,6 +3237,9 @@ Examples:
         add_option("--graph-degree", config_or_backend("graph_degree", "graph_degree"))
         add_option("--complexity", config_or_backend("complexity", "complexity"))
         add_option("--num-threads", config_or_backend("num_threads", "num_threads"))
+        # Not in build_config, which an update overwrites with its own command's options: an
+        # update keeps the index's codes, given --pq-bytes or not.
+        add_option("--pq-bytes", bkw.get("pq_bytes"))
         # Indexes from before passage_id_scheme was recorded are sequential, the parser default.
         add_option("--id-scheme", meta.get("passage_id_scheme"))
 

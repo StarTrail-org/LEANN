@@ -464,7 +464,6 @@ class LLMInterface(ABC):
                 skip_search_reorder=True,
                 recompute_beighbor_embeddings=True,
                 dedup_node_dis=True,
-                prune_ratio=0.1,
                 batch_recompute=True,
                 global_pruning=True
             )
@@ -475,7 +474,8 @@ class LLMInterface(ABC):
             - skip_search_reorder (bool): Skip search reorder step (default: False)
             - recompute_beighbor_embeddings (bool): Enable ZMQ embedding server for neighbor recomputation (default: False)
             - dedup_node_dis (bool): Deduplicate nodes by distance (default: False)
-            - prune_ratio (float): Pruning ratio for search (default: 0.0)
+            - prune_ratio (float): Share of candidate neighbors to skip recomputing; above 0, an HNSW
+              index must have been built with --pq-bytes (default: 0.0)
             - batch_recompute (bool): Enable batch recomputation (default: False)
             - global_pruning (bool): Enable global pruning (default: False)
         """
