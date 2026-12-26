@@ -94,6 +94,14 @@ TOOLS = [
                     "maximum": 20,
                     "description": "Number of results to return (default 5).",
                 },
+                "metadata_filters": {
+                    "type": "object",
+                    "additionalProperties": {"type": "object"},
+                    "description": (
+                        "Filter by indexed metadata before selecting the top results. "
+                        'Map fields to CLI operators, e.g. {"chapter": {"<=": 5}}.'
+                    ),
+                },
                 "complexity": {
                     "type": "integer",
                     "default": 32,
@@ -174,8 +182,21 @@ def handle_search(request_id, args):
     top_k = args.get("top_k", 5)
     complexity = args.get("complexity", 32)
 
+    filter_args = []
+    if "metadata_filters" in args:
+        filters = args["metadata_filters"]
+        if not isinstance(filters, dict) or any(
+            not isinstance(spec, dict) for spec in filters.values()
+        ):
+            return _make_tool_error(
+                request_id,
+                'Error: metadata_filters must map fields to operators, e.g. {"chapter": {"<=": 5}}.',
+            )
+        filter_args.append(f"--metadata-filters={json.dumps(filters)}")
+
     rc, stdout, stderr = _run_leann(
         "search",
+        *filter_args,
         f"--top-k={top_k}",
         f"--complexity={complexity}",
         "--json",
