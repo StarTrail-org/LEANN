@@ -56,7 +56,7 @@ def test_hnsw_modify_triggers_full_rebuild_that_reloads_untouched_files(tmp_path
         def detect_changes(self):
             return set(), set(), {str(change_file.resolve())}
 
-        def create_snapshot(self):
+        def commit(self, *, snapshot_dir=None):
             pass
 
     load_documents_calls: list[list[str]] = []
@@ -144,7 +144,7 @@ def test_hnsw_remove_only_triggers_full_rebuild(tmp_path, monkeypatch):
         def detect_changes(self):
             return set(), {gone_path}, set()
 
-        def create_snapshot(self):
+        def commit(self, *, snapshot_dir=None):
             pass
 
     def fake_load_documents(paths, _file_types, include_hidden=False, args=None):
