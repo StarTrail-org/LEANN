@@ -1873,7 +1873,10 @@ class LeannSearcher:
                     provider_options=provider_options,
                     _requested_top_k=original_top_k,
                     **kwargs,
-                )[:original_top_k]
+                )
+            # Trim before logging so replay sees exactly what the caller received.
+            if requested_top_k is not None:
+                enriched_results = enriched_results[:original_top_k]
 
         # Define color codes outside the loop for final message
         GREEN = "\033[92m"
@@ -1881,7 +1884,7 @@ class LeannSearcher:
         logger.info(f"  {GREEN}✓ Final enriched results: {len(enriched_results)} passages{RESET}")
 
         if self._query_log_path:
-            self._log_query(query, query_embedding, top_k, enriched_results)
+            self._log_query(query, query_embedding, original_top_k, enriched_results)
 
         return enriched_results
 
