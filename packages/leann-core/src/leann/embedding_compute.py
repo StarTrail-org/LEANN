@@ -649,7 +649,6 @@ def compute_embeddings_sentence_transformers(
         batch_size = _resolve_adaptive_batch_size(device, model_name)
 
     trust_remote_code = _resolve_trust_remote_code()
-    _assert_remote_code_available(model_name, trust_remote_code)
 
     # Create cache key
     cache_key = (
@@ -668,6 +667,8 @@ def compute_embeddings_sentence_transformers(
         logger.info(f"Using cached optimized model: {model_name}")
         model = cast(_SentenceTransformerLike, _model_cache[cache_key])
     else:
+        # Reads the config from the Hugging Face Hub, so only check on a cache miss.
+        _assert_remote_code_available(model_name, trust_remote_code)
         logger.info(f"Loading and caching optimized SentenceTransformer model: {model_name}")
         from sentence_transformers import SentenceTransformer
 
