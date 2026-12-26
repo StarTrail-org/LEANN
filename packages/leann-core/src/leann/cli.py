@@ -39,7 +39,12 @@ from .settings import (
     resolve_openai_api_key,
     resolve_openai_base_url,
 )
-from .sync import DEFAULT_INDEX_EXTENSIONS, FileSynchronizer, parse_include_extensions
+from .sync import (
+    DEFAULT_INDEX_EXTENSIONS,
+    FileSynchronizer,
+    MerkleTree,
+    parse_include_extensions,
+)
 
 
 class MetadataFilterError(ValueError):
@@ -142,6 +147,12 @@ def _normalize_path(path: str) -> str:
     if not path:
         return path
     return str(Path(path).resolve())
+
+
+def _file_list_snapshot_path(index_dir: Path, explicit_files: list[str]) -> str:
+    """Return the sync snapshot path for the files named one by one on --docs."""
+    tag = hashlib.sha256("|".join(explicit_files).encode()).hexdigest()[:12]
+    return str(index_dir / f"sync_files_{tag}.pickle")
 
 
 def _cleanup_path(path: Path) -> None:
@@ -2251,8 +2262,7 @@ Examples:
             except Exception as exc:
                 print(f"Warning: Failed to init synchronizer for {root}: {exc}")
         if explicit_files:
-            tag = hashlib.sha256("|".join(explicit_files).encode()).hexdigest()[:12]
-            snapshot_path = str(index_dir / f"sync_files_{tag}.pickle")
+            snapshot_path = _file_list_snapshot_path(index_dir, explicit_files)
             try:
                 fs = FileSynchronizer(
                     explicit_files=explicit_files,
@@ -2260,10 +2270,35 @@ Examples:
                     include_hidden=include_hidden,
                     snapshot_path=snapshot_path,
                 )
+                previous_tree = self._previous_file_list_tree(
+                    index_dir, directories, explicit_files
+                )
+                if previous_tree is not None:
+                    fs.tree = previous_tree
                 synchronizers.append(fs)
             except Exception as exc:
                 print(f"Warning: Failed to init synchronizer for explicit files: {exc}")
         return synchronizers
+
+    def _previous_file_list_tree(
+        self, index_dir: Path, directories: list[str], explicit_files: list[str]
+    ) -> Optional[MerkleTree]:
+        """Return the last build's snapshot of its file list, if this list continues it.
+
+        Snapshots are named after the file list, so `--docs $(git ls-files)` looks for a new
+        one as soon as a file is added or deleted, and would take every file for a new one.
+        The list continues the last one when it only lacks files that are gone from disk.
+        """
+        old_directories, old_files, _, _ = self._load_sync_scope(index_dir)
+        if not old_files or old_files == explicit_files:
+            return None
+        if not set(old_directories) <= set(directories):
+            return None
+        if any(Path(path).exists() for path in set(old_files) - set(explicit_files)):
+            return None
+        return FileSynchronizer(
+            explicit_files=old_files, snapshot_path=_file_list_snapshot_path(index_dir, old_files)
+        ).tree
 
     def _build_synchronizers(
         self,
@@ -2490,11 +2525,12 @@ Examples:
             else {}
         )
 
-        # Collect old chunk IDs to remove (modified + removed files)
+        # Collect old chunk IDs to remove (modified + removed files, and files that are new to
+        # this --docs scope but that an earlier build with another scope already indexed)
         # Try all path variations: same file can have different path formats in passages
         ids_to_remove: list[str] = []
         seen_ids: set[str] = set()
-        for p in modified_paths | removed_paths:
+        for p in new_paths | modified_paths | removed_paths:
             for key in self._path_lookup_keys(p, sync_roots):
                 for pid in chunk_ids_by_file.get(key, []):
                     if pid not in seen_ids:
@@ -3596,13 +3632,15 @@ Examples:
         provider_options = {}
         if args.embedding_prompt_template:
             provider_options["prompt_template"] = args.embedding_prompt_template
-
         try:
             metadata_filters = parse_metadata_filters(getattr(args, "metadata_filters", None))
         except MetadataFilterError as e:
+            if json_mode:
+                print(f"Error: {e}", file=sys.stderr)
+                raise SystemExit(2)
+
             print(f"Error: {e}")
             return
-
         saved_fd = None
         if json_mode:
             sys.stdout.flush()
