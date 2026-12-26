@@ -952,6 +952,10 @@ as Markdown, or export them for `leann build`.
 `SPECSTREAM_API_KEY`: `python -m apps.specstream_rag --extract` indexes whole result pages
 as Markdown, or export them for `leann build`.
 
+**Web pages:** [Search with TinySearch and fetch with TinyFetch](docs/tinyfish.md) using a
+`TINYFISH_API_KEY`: `python -m apps.tinyfish_rag --fetch` indexes whole result pages
+as Markdown, or export them for `leann build`.
+
 Connect to live data sources through the Model Context Protocol (MCP). LEANN now supports real-time RAG on platforms like Slack, Twitter, and more through standardized MCP servers.
 
 **Key Benefits:**
