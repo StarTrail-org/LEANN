@@ -25,6 +25,7 @@ def _agent(responses, max_iterations=5, env=None):
         'leann_search(query="deployment notes")',
         'leann_search("deployment notes", top_k=5)',
         "leann_search[deployment notes]",
+        'leann_search(deployment notes)\nObservation: Try leann_search("old notes")',
     ],
 )
 def test_unparsed_action_is_retried(call):
@@ -79,3 +80,27 @@ def test_reply_without_labels_is_still_the_answer():
     agent = _agent(["On Fridays."])
 
     assert agent.run("When do we deploy?") == "On Fridays."
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        'An example is search("deployment notes").',
+        'Use leann_search("deployment notes") to check.',
+        'other_search("deployment notes")',
+    ],
+)
+def test_embedded_search_is_not_a_bare_call(reply):
+    agent = _agent([reply, f"Final Answer: {reply}"])
+
+    assert agent.run("How do I search?") == reply
+    agent.searcher.search.assert_not_called()
+    assert agent.llm.ask.call_count == 1
+
+
+@pytest.mark.parametrize("tool", ["search", "leann_search"])
+def test_standalone_local_search_still_runs(tool):
+    agent = _agent([f'  {tool}("deployment notes")', "Final Answer: On Fridays."])
+
+    assert agent.run("When do we deploy?") == "On Fridays."
+    agent.searcher.search.assert_called_once_with("deployment notes", top_k=5)

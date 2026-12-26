@@ -158,8 +158,9 @@ class ReActAgent:
                 return thought, None
             action_part = response[field.end() :].strip()
 
-            match = re.search(
-                r"""(web_search|leann_search|visit_page|search)\((["'])(.+?)\2\)""",
+            # A later observation can quote a valid call even if this action is malformed.
+            match = re.match(
+                r"""\W*(web_search|leann_search|visit_page|search)\((["'])(.+?)\2\)""",
                 action_part,
             )
             if match:
@@ -167,8 +168,9 @@ class ReActAgent:
                 if tool_name == "search":
                     tool_name = "leann_search"
                 action = f"{tool_name}:{match.group(3)}"
-        elif "search(" in response.lower():
-            match = re.search(r"""search\((["'])(.+?)\1\)""", response, re.IGNORECASE)
+        else:
+            # Only a leading local search is shorthand for a missing Action label.
+            match = re.match(r"""\s*(?:leann_)?search\((["'])(.+?)\1\)""", response, re.IGNORECASE)
             if match:
                 action = f"leann_search:{match.group(2)}"
 
