@@ -295,6 +295,8 @@ If you are using it for embedding, set the `--embedding-mode openai` flag and sp
 
 Below is a list of base URLs for common providers to get you started.
 
+For hosted providers tested end to end with LEANN, with copy-paste commands, see [OpenAI-Compatible Providers](docs/openai-compatible-providers.md).
+
 
 ### 🖥️ Local Inference Engines (Recommended for full privacy)
 
@@ -327,6 +329,7 @@ Below is a list of base URLs for common providers to get you started.
 | **Zhipu (BigModel)** | `https://open.bigmodel.cn/api/paas/v4/`                |
 | **Mistral AI** | `https://api.mistral.ai/v1`                                |
 | **Anthropic** | `https://api.anthropic.com/v1`                             |
+| **Hopscotch** (Chat, Embeddings) | `https://api.hopscotchlabs.ai/v1`          |
 | **Jina AI** (Embeddings) | `https://api.jina.ai/v1`                         |
 | **AssetFeed** (Embeddings) | `https://api.assetfeed.com/api/v1/models`        |
 
