@@ -1070,11 +1070,13 @@ def compute_embeddings_openai(
             response = client.embeddings.create(model=model_name, input=batch_texts)
             batch_embeddings = [embedding.embedding for embedding in response.data]
 
-            # Verify we got the expected number of embeddings
+            # Results are matched to passages by position. A short response
+            # would shift every subsequent batch onto the wrong passages.
             if len(batch_embeddings) != len(batch_texts):
-                logger.warning(
-                    f"Expected {len(batch_texts)} embeddings but got {len(batch_embeddings)}"
-                )
+                message = f"Expected {len(batch_texts)} embeddings but got {len(batch_embeddings)}"
+                if len(batch_embeddings) < len(batch_texts):
+                    raise RuntimeError(message)
+                logger.warning(message)
 
             # Only take the number of embeddings that match the batch size
             all_embeddings.extend(batch_embeddings[: len(batch_texts)])
