@@ -952,6 +952,11 @@ as Markdown, or export them for `leann build`.
 `SPECSTREAM_API_KEY`: `python -m apps.specstream_rag --extract` indexes whole result pages
 as Markdown, or export them for `leann build`.
 
+**Web pages:** [Search and scrape with Firecrawl](docs/firecrawl.md) using a
+`FIRECRAWL_API_KEY`: `python -m apps.firecrawl_rag --scrape` indexes whole result pages
+as clean Markdown, or export them for `leann build` alongside research data providers
+in [Firecrawl Alexandria](https://alexandria.firecrawl.dev/categories/research).
+
 Connect to live data sources through the Model Context Protocol (MCP). LEANN now supports real-time RAG on platforms like Slack, Twitter, and more through standardized MCP servers.
 
 **Key Benefits:**
