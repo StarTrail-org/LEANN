@@ -167,3 +167,30 @@ def test_large_integers_keep_their_order_across_string_and_integer_metadata():
 
     assert [result["id"] for result in above_lower] == ["string"]
     assert [result["id"] for result in below_higher] == ["integer"]
+
+
+def test_strings_with_underscores_are_not_read_as_numbers():
+    # Decimal() and float() skip underscores, so "1_12", "11_2" and "112" all read as 112.
+    engine = MetadataFilterEngine()
+    results = [
+        {"id": section, "metadata": {"section": section}}
+        for section in ("1_12", "11_2", "112", "2_1")
+    ]
+
+    def matching(spec):
+        return [r["id"] for r in engine.apply_filters(results, {"section": spec})]
+
+    assert matching({"==": "1_12"}) == ["1_12"]
+    assert matching({"!=": "1_12"}) == ["11_2", "112", "2_1"]
+    assert matching({"in": ["1_12"]}) == ["1_12"]
+    assert matching({"not_in": ["1_12"]}) == ["11_2", "112", "2_1"]
+    # Numeric strings still equal numbers.
+    assert matching({"==": 112}) == ["112"]
+
+
+def test_strings_with_underscores_keep_lexical_ordering():
+    assert _matches({"section": "11_2"}, {"section": {"<": "2_1"}})
+    assert not _matches({"section": "11_2"}, {"section": {">": "2_1"}})
+    # Against a number, like any other string that is not a number.
+    assert _matches({"section": "1_12"}, {"section": {"<": 50}})
+    assert _matches({"section": "1_12"}, {"section": {"<": 50.5}})
