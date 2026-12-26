@@ -327,6 +327,7 @@ Below is a list of base URLs for common providers to get you started.
 | **Zhipu (BigModel)** | `https://open.bigmodel.cn/api/paas/v4/`                |
 | **Mistral AI** | `https://api.mistral.ai/v1`                                |
 | **Anthropic** | `https://api.anthropic.com/v1`                             |
+| **MartLLM** | `https://api.martllm.com/v1`                               |
 | **Jina AI** (Embeddings) | `https://api.jina.ai/v1`                         |
 | **AssetFeed** (Embeddings) | `https://api.assetfeed.com/api/v1/models`        |
 
