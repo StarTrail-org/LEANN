@@ -260,6 +260,18 @@ def handle_build(request_id, args):
                 cmd.extend([f"--embedding-model={existing_model}"])
             if existing_mode:
                 cmd.extend([f"--embedding-mode={existing_mode}"])
+
+            # An update must embed new passages the same way as existing ones.
+            # Only forward templates, never credentials from embedding_options.
+            options = meta.get("embedding_options")
+            if isinstance(options, dict):
+                shared = options.get("prompt_template")
+                document = options.get("build_prompt_template") or shared
+                if document:
+                    cmd.append(f"--embedding-prompt-template={document}")
+                if "query_prompt_template" in options or "build_prompt_template" in options:
+                    query = options.get("query_prompt_template", shared)
+                    cmd.append(f"--query-prompt-template={query or ''}")
         except (OSError, ValueError):
             pass
     cmd.extend([f"--backend-name={backend or 'ivf'}"])
