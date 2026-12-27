@@ -3,6 +3,7 @@ import json
 import pickle
 from types import SimpleNamespace
 
+import pytest
 from leann.api import Fts5BM25Index, LeannBuilder
 from leann.cli import LeannCLI
 
@@ -115,6 +116,46 @@ def test_migrate_ids_rewrites_passages_offsets_idmap_meta_and_bm25(tmp_path, mon
     finally:
         migrated_bm25.close()
     assert [result.id for result in bm25_results] == [expected_ids[0]]
+
+
+@pytest.mark.parametrize(
+    "suffix,before,after",
+    [
+        (
+            "ivf_id_map.json",
+            {"id_to_passage": {"3": "0"}, "passage_to_id": {"0": 3}, "next_id": 4},
+            {"id_to_passage": {"3": "{new}"}, "passage_to_id": {"{new}": 3}, "next_id": 4},
+        ),
+        (  # a repeated text: updates look up one label per ID
+            "ivf_id_map.json",
+            {"id_to_passage": {"3": "0", "4": "1"}, "passage_to_id": {"0": 3, "1": 4}},
+            {"id_to_passage": {"4": "{new}"}, "passage_to_id": {"{new}": 4}},
+        ),
+        ("flashlib_id_map.json", {"ids": ["0"]}, {"ids": ["{new}"]}),
+        ("flashlib_ivf_id_map.json", {"ids": ["0"]}, {"ids": ["{new}"]}),
+    ],
+)
+def test_migrate_ids_renames_the_ids_in_backend_id_maps(
+    tmp_path, monkeypatch, suffix, before, after
+):
+    """IVF and FlashLib search by these maps: an ID left behind matches no passage."""
+    monkeypatch.chdir(tmp_path)
+    index_dir = tmp_path / ".leann" / "indexes" / "sample"
+    index_dir.mkdir(parents=True)
+    lines = [
+        json.dumps({"id": pid, "text": "alpha beta", "metadata": {}}) + "\n" for pid in ("0", "1")
+    ]
+    (index_dir / "documents.leann.passages.jsonl").write_text("".join(lines), encoding="utf-8")
+    with open(index_dir / "documents.leann.passages.idx", "wb") as f:
+        pickle.dump({"0": 0, "1": len(lines[0])}, f)
+    (index_dir / "documents.leann.meta.json").write_text("{}", encoding="utf-8")
+    id_map = index_dir / f"documents.{suffix}"
+    id_map.write_text(json.dumps(before), encoding="utf-8")
+
+    LeannCLI().migrate_ids(SimpleNamespace(index_name="sample", dry_run=False, yes=True))
+
+    expected = json.loads(json.dumps(after).replace("{new}", _content_id("alpha beta")))
+    assert json.loads(id_map.read_text(encoding="utf-8")) == expected
 
 
 def test_existing_index_backend_name_reads_meta(tmp_path):

@@ -3358,6 +3358,7 @@ Examples:
           - <index>.passages.jsonl  : new IDs in each line's "id" field
           - <index>.passages.idx    : new offset map keyed by new IDs
           - <index>.ids.txt         : new label → ID mapping for FAISS
+          - <index>.*_id_map.json   : the same mapping for IVF and FlashLib
           - <index>.meta.json       : passage_id_scheme = "content-hash"
           - <index>.bm25.sqlite     : BM25 IDs, when an FTS5 artifact is configured
 
@@ -3462,6 +3463,24 @@ Examples:
                 for nid in new_ids:
                     f.write(nid + "\n")
 
+        # IVF and FlashLib search by their own ID maps instead of .ids.txt.
+        renamed = dict(zip(old_ids, new_ids))
+        backend_maps: list[tuple[Path, Path]] = []
+        for suffix in _STEM_FILE_SUFFIXES:
+            map_file = index_dir / f"{base_no_leann}{suffix}"
+            if not suffix.endswith("_id_map.json") or not map_file.exists():
+                continue
+            id_map = json.loads(map_file.read_text(encoding="utf-8"))
+            if "ids" in id_map:  # FlashLib: IDs in label order
+                id_map["ids"] = [renamed.get(i, i) for i in id_map["ids"]]
+            else:  # IVF: both directions, one label per ID so that updates can remove it
+                labels = {renamed.get(v, v): int(k) for k, v in id_map["id_to_passage"].items()}
+                id_map["passage_to_id"] = labels
+                id_map["id_to_passage"] = {str(label): pid for pid, label in labels.items()}
+            staged = map_file.with_suffix(map_file.suffix + ".migrate")
+            staged.write_text(json.dumps(id_map), encoding="utf-8")
+            backend_maps.append((staged, map_file))
+
         bm25_db_name = meta.get("bm25_db")
         should_rebuild_bm25 = meta.get("bm25_backend") == "fts5"
         if should_rebuild_bm25 and not bm25_db_name:
@@ -3479,6 +3498,8 @@ Examples:
         shutil.move(str(new_idx), str(offset_file))
         if new_idmap is not None:
             shutil.move(str(new_idmap), str(idmap_file))
+        for staged, map_file in backend_maps:
+            shutil.move(str(staged), str(map_file))
         if new_bm25 is not None and bm25_file is not None:
             shutil.move(str(new_bm25), str(bm25_file))
 
