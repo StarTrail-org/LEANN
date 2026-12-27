@@ -2,7 +2,6 @@
 
 import sys
 from types import ModuleType
-from typing import Any
 
 import numpy as np
 import pytest
@@ -22,12 +21,14 @@ def _token_id_model(input_ids):
 @pytest.fixture
 def embed(monkeypatch):
     """compute_embeddings_mlx on NumPy, so that it also runs without Apple hardware."""
-    core: Any = ModuleType("mlx.core")
-    core.array = np.array
-    mlx: Any = ModuleType("mlx")
-    mlx.core = core
-    utils: Any = ModuleType("mlx_lm.utils")
-    utils.load = lambda name: (_token_id_model, _CharTokenizer())
+    core = ModuleType("mlx.core")
+    monkeypatch.setattr(core, "array", np.array, raising=False)
+    mlx = ModuleType("mlx")
+    monkeypatch.setattr(mlx, "core", core, raising=False)
+    utils = ModuleType("mlx_lm.utils")
+    monkeypatch.setattr(
+        utils, "load", lambda name: (_token_id_model, _CharTokenizer()), raising=False
+    )
     for name, module in (
         ("mlx", mlx),
         ("mlx.core", core),
