@@ -23,6 +23,10 @@ def _build_chunks(tmp_path, chunk_size, chunk_overlap):
         chunk_overlap=chunk_overlap,
         separator="\n",
         paragraph_separator="\n\n",
+        # Cut after ". ", as the default sentence tokenizer does here. That one is NLTK's, whose
+        # data nltk 3.10 refuses to read when the installer hard-links it, as uv does
+        # (nltk/nltk#4034).
+        chunking_tokenizer_fn=lambda text: re.split(r"(?<=\. )", text),
     )
     numbered = "\n".join(f"{i:>2}|{line}" for i, line in enumerate(SCRIPT.split("\n"), start=1))
     indexed = [chunk["text"] for chunk in cli.load_documents([str(tmp_path)])]
