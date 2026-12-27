@@ -14,11 +14,17 @@ from llama_index.core import Document
 BACKENDS = {"hnsw": "leann_backend_hnsw", "ivf": "leann_backend_ivf"}
 
 
+def _paragraphs(word: str) -> list[str]:
+    """Enough text for several chunks.
+
+    Short paragraphs keep the splitter off NLTK's sentence tokenizer, whose data nltk 3.10
+    refuses to read when the installer hard-links it, as uv does (nltk/nltk#4034).
+    """
+    return [f"Paragraph {i} is about the {word} topic." for i in range(200)]
+
+
 def _write(path: Path, word: str) -> None:
-    path.write_text(
-        "\n\n".join(f"{word}{i}. " + f"words about {word} {i} " * 60 for i in range(4)),
-        encoding="utf-8",
-    )
+    path.write_text("\n\n".join(_paragraphs(word)), encoding="utf-8", newline="\n")
 
 
 def _passages(index_dir: Path, file_name: str) -> list[dict]:
@@ -30,11 +36,11 @@ def _passages(index_dir: Path, file_name: str) -> list[dict]:
 
 
 def _assert_whole_file_indexed(passages: list[dict], word: str) -> None:
-    assert len(passages) >= 4
+    assert len(passages) > 1
     assert len({p["id"] for p in passages}) == len(passages)
     assert all(p["metadata"].get("id", p["id"]) == p["id"] for p in passages)
     text = "\n".join(p["text"] for p in passages)
-    assert all(f"{word}{i}." in text for i in range(4))
+    assert all(paragraph in text for paragraph in _paragraphs(word))
 
 
 @pytest.fixture(params=BACKENDS)
@@ -81,12 +87,12 @@ def test_edited_text_file_stays_in_the_index(build, tmp_path):
 
     passages = _passages(index_dir, "edited.md")
     _assert_whole_file_indexed(passages, "new")
-    assert not any("old" in p["text"] for p in passages)
+    assert not any("the old topic" in p["text"] for p in passages)
     assert len(_passages(index_dir, "first.md")) == 1
 
 
 def test_chunks_of_one_document_do_not_share_metadata():
-    doc = Document(text="A sentence about nothing. " * 200, metadata={"file_name": "a.md"})
+    doc = Document(text="\n\n".join(_paragraphs("shared")), metadata={"file_name": "a.md"})
     chunks = create_text_chunks([doc], chunk_size=64, chunk_overlap=8, use_ast_chunking=True)
 
     assert len(chunks) > 1
