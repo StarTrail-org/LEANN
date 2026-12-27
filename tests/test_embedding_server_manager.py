@@ -3,6 +3,7 @@ import os
 import subprocess
 import threading
 import time
+from contextlib import nullcontext
 from typing import Any, cast
 from unittest.mock import MagicMock
 
@@ -34,13 +35,7 @@ class DummyProcess:
 def embedding_manager(monkeypatch):
     manager = EmbeddingServerManager("leann_backend_hnsw.hnsw_embedding_server")
 
-    def fake_get_available_port(start_port):
-        return start_port
-
-    monkeypatch.setattr(
-        "leann.embedding_server_manager._get_available_port",
-        fake_get_available_port,
-    )
+    monkeypatch.setattr("leann.embedding_server_manager._reserve_startup_port", nullcontext)
 
     start_calls = []
 
@@ -226,8 +221,8 @@ def test_daemon_registry_reuse_across_manager_instances(tmp_path, monkeypatch):
     registry_dir.mkdir()
     monkeypatch.setattr(EmbeddingServerManager, "_registry_dir", staticmethod(lambda: registry_dir))
     monkeypatch.setattr(
-        "leann.embedding_server_manager._get_available_port",
-        lambda start_port: start_port,
+        "leann.embedding_server_manager._reserve_startup_port",
+        nullcontext,
     )
     monkeypatch.setattr("leann.embedding_server_manager._check_port", lambda port: True)
     monkeypatch.setattr("leann.embedding_server_manager._pid_is_alive", lambda pid: pid == 22222)
@@ -272,8 +267,8 @@ def test_stale_registry_falls_back_to_fresh_start(tmp_path, monkeypatch):
     registry_dir.mkdir()
     monkeypatch.setattr(EmbeddingServerManager, "_registry_dir", staticmethod(lambda: registry_dir))
     monkeypatch.setattr(
-        "leann.embedding_server_manager._get_available_port",
-        lambda start_port: start_port,
+        "leann.embedding_server_manager._reserve_startup_port",
+        nullcontext,
     )
 
     starts = []
@@ -357,8 +352,8 @@ def test_corrupted_registry_file_is_recovered_on_start(tmp_path, monkeypatch):
     registry_dir.mkdir()
     monkeypatch.setattr(EmbeddingServerManager, "_registry_dir", staticmethod(lambda: registry_dir))
     monkeypatch.setattr(
-        "leann.embedding_server_manager._get_available_port",
-        lambda start_port: start_port,
+        "leann.embedding_server_manager._reserve_startup_port",
+        nullcontext,
     )
 
     starts = []
@@ -403,9 +398,7 @@ def test_start_server_stdio_follows_use_daemon(tmp_path, monkeypatch, use_daemon
 
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.setattr("leann.embedding_server_manager.subprocess.Popen", fake_popen)
-    monkeypatch.setattr(
-        "leann.embedding_server_manager._get_available_port", lambda start_port: start_port
-    )
+    monkeypatch.setattr("leann.embedding_server_manager._reserve_startup_port", nullcontext)
     monkeypatch.setattr(
         EmbeddingServerManager, "_registry_dir", staticmethod(lambda: tmp_path / "servers")
     )
@@ -463,14 +456,64 @@ def test_stop_server_detaches_when_daemon_mode(monkeypatch):
     assert manager._server_config is None
 
 
+@pytest.mark.parametrize("use_daemon", [True, False])
+def test_overlapping_index_starts_choose_distinct_ports(tmp_path, monkeypatch, use_daemon):
+    """Start index B while index A's child is still loading, before either binds TCP."""
+    monkeypatch.setattr(EmbeddingServerManager, "_registry_dir", staticmethod(lambda: tmp_path))
+    first = EmbeddingServerManager("test.backend")
+    second = EmbeddingServerManager("test.backend")
+
+    def start(manager, index, requested):
+        return manager.start_server(
+            port=requested,
+            model_name="test-model",
+            passages_file=str(tmp_path / f"{index}.meta.json"),
+            use_daemon=use_daemon,
+        )
+
+    def launch(self, port, *args, **kwargs):
+        if self is first:
+            ok, other_port = start(second, "b", port)
+            assert ok
+            assert other_port != port
+        self.server_process = DummyProcess()
+        self.server_port = port
+        return True, port
+
+    monkeypatch.setattr(EmbeddingServerManager, "_start_new_server", launch)
+    ok, port = start(first, "a", 5557)
+    assert ok
+    assert port == first.server_port
+
+
+def test_exited_child_cannot_claim_a_live_port_and_retry_can_reuse_it(monkeypatch):
+    manager = EmbeddingServerManager("test.backend")
+    child = DummyProcess()
+    child.terminate()
+
+    def launch(*args, **kwargs):
+        manager.server_process = child
+
+    monkeypatch.setattr(manager, "_launch_server_process", launch)
+    monkeypatch.setattr("leann.embedding_server_manager._check_port", lambda port: True)
+
+    ok, port = manager.start_server(port=5557, model_name="test-model", use_daemon=False)
+    assert not ok
+    child = DummyProcess()
+    assert manager.start_server(port=port, model_name="test-model", use_daemon=False) == (
+        True,
+        port,
+    )
+
+
 def test_concurrent_daemon_start_only_spawns_once(tmp_path, monkeypatch):
     """Concurrent calls should be serialized by registry lock for same signature."""
     registry_dir = tmp_path / "servers"
     registry_dir.mkdir()
     monkeypatch.setattr(EmbeddingServerManager, "_registry_dir", staticmethod(lambda: registry_dir))
     monkeypatch.setattr(
-        "leann.embedding_server_manager._get_available_port",
-        lambda start_port: start_port,
+        "leann.embedding_server_manager._reserve_startup_port",
+        nullcontext,
     )
     monkeypatch.setattr("leann.embedding_server_manager._check_port", lambda port: True)
     monkeypatch.setattr("leann.embedding_server_manager._pid_is_alive", lambda pid: pid in (77777,))
@@ -549,18 +592,18 @@ def test_different_passages_files_start_separate_daemons(tmp_path, monkeypatch):
     registry_dir.mkdir()
     monkeypatch.setattr(EmbeddingServerManager, "_registry_dir", staticmethod(lambda: registry_dir))
 
-    # Each call to _get_available_port returns a strictly increasing port so
+    # Each call to _reserve_startup_port returns a strictly increasing port so
     # that the two daemons land on different ports when they are not sharing.
     port_seq = [6200]
 
-    def fake_get_available_port(start_port):
+    def fake_reserve_startup_port(start_port):
         p = port_seq[0]
         port_seq[0] += 1
-        return p
+        return nullcontext(p)
 
     monkeypatch.setattr(
-        "leann.embedding_server_manager._get_available_port",
-        fake_get_available_port,
+        "leann.embedding_server_manager._reserve_startup_port",
+        fake_reserve_startup_port,
     )
 
     alive_pids: set[int] = set()
@@ -632,9 +675,7 @@ def test_same_passages_file_reuses_existing_daemon(tmp_path, monkeypatch):
     registry_dir = tmp_path / "servers"
     registry_dir.mkdir()
     monkeypatch.setattr(EmbeddingServerManager, "_registry_dir", staticmethod(lambda: registry_dir))
-    monkeypatch.setattr(
-        "leann.embedding_server_manager._get_available_port", lambda start_port: start_port
-    )
+    monkeypatch.setattr("leann.embedding_server_manager._reserve_startup_port", nullcontext)
 
     alive_pids: set[int] = {99001}
     monkeypatch.setattr(
