@@ -507,6 +507,15 @@ def compute_embeddings(
         batch_size = provider_options["batch_size"]
         adaptive_optimization = False  # User-specified batch_size takes precedence
 
+    # The OpenAI and Ollama functions apply the document template themselves
+    if mode in ("sentence-transformers", "mlx", "gemini"):
+        prompt_template = provider_options.get("build_prompt_template") or provider_options.get(
+            "prompt_template"
+        )
+        if prompt_template:
+            logger.warning(f"Applying prompt template: '{prompt_template}'")
+            texts = [f"{prompt_template}{text}" for text in texts]
+
     if mode == "sentence-transformers":
         inner_start_time = time.time()
         result = compute_embeddings_sentence_transformers(
