@@ -492,7 +492,7 @@ def test_exited_child_cannot_claim_a_live_port_and_retry_can_reuse_it(monkeypatc
     child.terminate()
 
     def launch(*args, **kwargs):
-        manager.server_process = child
+        monkeypatch.setattr(manager, "server_process", child)
 
     monkeypatch.setattr(manager, "_launch_server_process", launch)
     monkeypatch.setattr("leann.embedding_server_manager._check_port", lambda port: True)
