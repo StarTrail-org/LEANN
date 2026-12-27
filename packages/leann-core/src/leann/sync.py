@@ -305,12 +305,12 @@ class FileSynchronizer:
 
         return self.tree.compare_with(new_tree)
 
-    def commit(self):
-        """Persist the pending snapshot after successful processing."""
+    def commit(self, *, snapshot_dir: Optional[Path] = None):
+        """Persist the pending snapshot, optionally alongside a staged index."""
         if self._pending_tree is not None:
             self.tree = self._pending_tree
             self._pending_tree = None
-            self.save_snapshot()
+            self.save_snapshot(snapshot_dir=snapshot_dir)
 
     def create_snapshot(self):
         """Build and persist a snapshot from the current file state (for initial / forced builds)."""
@@ -331,10 +331,13 @@ class FileSynchronizer:
         base = self.root_dir or "files"
         return f"{base}.sync_context.pickle"
 
-    def save_snapshot(self):
+    def save_snapshot(self, *, snapshot_dir: Optional[Path] = None):
         assert self.tree is not None
 
-        with open(self.snapshot_path, "wb") as f:
+        path = Path(self.snapshot_path)
+        if snapshot_dir is not None:
+            path = snapshot_dir / path.name
+        with open(path, "wb") as f:
             pickle.dump(self.tree, f)
 
     def load_snapshot(self):
