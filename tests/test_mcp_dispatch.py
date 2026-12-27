@@ -7,6 +7,7 @@ an empty result. Answering it with -32601 tells a client its liveness probe is
 unsupported, which is a different wrong answer from the original silence.
 """
 
+import pytest
 from leann.mcp import handle_request
 
 
@@ -36,3 +37,42 @@ def test_notifications_get_no_response():
     """JSON-RPC 2.0: a notification has no id and must never be answered."""
     assert handle_request({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
     assert handle_request({"jsonrpc": "2.0", "method": "some/unknown/notification"}) is None
+    assert handle_request({"jsonrpc": "2.0", "method": "tools/call", "params": {}}) is None
+
+
+@pytest.mark.parametrize("request_id", [0, "call-1"])
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"params": None},
+        {"params": []},
+        {"params": {}},
+        {"params": {"name": 42}},
+        {"params": {"name": "leann_search", "arguments": None}},
+        {"params": {"name": "leann_search", "arguments": []}},
+        {"params": {"name": "unknown_tool"}},
+    ],
+)
+def test_invalid_tool_call_keeps_the_request_id(request_id, fields):
+    response = handle_request(
+        {"jsonrpc": "2.0", "id": request_id, "method": "tools/call", **fields}
+    )
+
+    assert response["id"] == request_id
+    assert response["error"]["code"] == -32602
+    assert "result" not in response
+
+
+def test_omitted_arguments_reach_the_tool():
+    response = handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": "search",
+            "method": "tools/call",
+            "params": {"name": "leann_search"},
+        }
+    )
+
+    assert response["id"] == "search"
+    assert response["result"]["isError"] is True
