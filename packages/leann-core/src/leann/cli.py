@@ -1463,9 +1463,12 @@ Examples:
         else:
             return self._remove_from_multiple_matches(all_matches, index_name, force)
 
-    def _find_all_matching_indexes(self, index_name: str):
+    def _find_all_matching_indexes(self, index_name: str, *, require_metadata: bool = False):
         """Find all indexes with the given name across all projects"""
         matches = []
+        name_path = Path(index_name)
+        if name_path.is_absolute() or bool(name_path.anchor):
+            return matches
 
         # Get all registered projects
         global_registry = Path.home() / ".leann" / "projects.json"
@@ -1493,7 +1496,12 @@ Examples:
 
             # 1) CLI-format index under .leann/indexes/<name>
             index_dir = project_path / ".leann" / "indexes" / index_name
-            if index_dir.exists():
+            has_cli_index = (
+                (index_dir / "documents.leann.meta.json").is_file()
+                if require_metadata
+                else index_dir.exists()
+            )
+            if has_cli_index:
                 is_current = project_path == current_path
                 matches.append(
                     {
@@ -3549,7 +3557,7 @@ Examples:
         if self.index_exists(index_name):
             return self.get_index_path(index_name)
 
-        all_matches = self._find_all_matching_indexes(index_name)
+        all_matches = self._find_all_matching_indexes(index_name, require_metadata=True)
         if not all_matches:
             _print(
                 f"Index '{index_name}' not found. Use 'leann build {index_name} --docs <dir> [<dir2> ...]' to create it."
@@ -3812,12 +3820,13 @@ Examples:
 
     async def ask_questions(self, args):
         index_name = args.index_name
-        index_path = self.get_index_path(index_name)
-
-        if not self.index_exists(index_name):
-            print(
-                f"Index '{index_name}' not found. Use 'leann build {index_name} --docs <dir> [<dir2> ...]' to create it."
-            )
+        is_tty = bool(sys.stdin and getattr(sys.stdin, "isatty", lambda: False)())
+        index_path = self._resolve_index_path(
+            index_name,
+            non_interactive=not (getattr(args, "interactive", False) and is_tty),
+            purpose="ask",
+        )
+        if not index_path:
             return
 
         llm_config: dict[str, Any] = {"type": args.llm}
@@ -4104,7 +4113,7 @@ Examples:
         if self.index_exists(index_name):
             pass
         else:
-            all_matches = self._find_all_matching_indexes(index_name)
+            all_matches = self._find_all_matching_indexes(index_name, require_metadata=True)
             if not all_matches:
                 print(
                     f"Index '{index_name}' not found. Use 'leann build {index_name} --docs <dir> [<dir2> ...]' to create it."
