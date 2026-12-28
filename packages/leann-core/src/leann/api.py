@@ -555,9 +555,12 @@ class Fts5BM25Index(BM25Index):
         """Delete passages by ID and insert new ones, tokenized the way fit() chose."""
         with self._lock:
             conn = self._connect()
-            conn.executemany(
-                "DELETE FROM bm25_passages WHERE id = ?", ((pid,) for pid in remove_ids)
-            )
+            if remove_ids:
+                # FTS5 has no index on id, so "WHERE id = ?" would read every passage for each ID.
+                removed = set(remove_ids)
+                rows = conn.execute("SELECT rowid, id FROM bm25_passages")
+                rowids = [(rowid,) for rowid, passage_id in rows if passage_id in removed]
+                conn.executemany("DELETE FROM bm25_passages WHERE rowid = ?", rowids)
             conn.executemany(
                 "INSERT INTO bm25_passages(id, text) VALUES (?, ?)",
                 ((d["id"], _fts5_passage(d.get("text", ""), self._text_format)) for d in documents),

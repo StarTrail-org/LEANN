@@ -143,6 +143,55 @@ def test_fts5_bm25_reads_and_updates_an_index_built_before_whole_word_marks(tmp_
         index.close()
 
 
+def test_fts5_bm25_update_removes_only_the_given_ids(tmp_path):
+    documents = [
+        {"id": "twice", "text": "coral reefs grow"},
+        {"id": "twice", "text": "coral islands"},
+        {"id": "long", "text": "coral " + "sand and water " * 30},
+        {"id": "kept", "text": "coral bleaching"},
+        {"id": "ja", "text": "珊瑚の検索"},
+    ]
+    added = [{"id": "long", "text": "coral returns"}]
+    updated = Fts5BM25Index(str(tmp_path / "updated.sqlite"))
+    updated.fit(documents)
+    updated.update(["twice", "long", "unknown"], added)
+    rebuilt = Fts5BM25Index(str(tmp_path / "rebuilt.sqlite"))
+    rebuilt.fit(documents[3:] + added)
+    try:
+        assert {result.id for result in updated.search("coral")} == {"kept", "long"}
+        for query in ("coral", "検索"):
+            # Equal scores also show that BM25 no longer counts the removed passages.
+            assert [(hit.id, hit.score) for hit in updated.search(query)] == [
+                (hit.id, hit.score) for hit in rebuilt.search(query)
+            ]
+    finally:
+        updated.close()
+        rebuilt.close()
+
+
+def test_fts5_bm25_update_reads_the_passages_once(tmp_path):
+    """FTS5 has no index on the ID, so looking up each removed ID alone reads every passage."""
+    index = Fts5BM25Index(str(tmp_path / "passages.sqlite"))
+    index.fit([{"id": str(i), "text": f"passage {i}"} for i in range(2000)])
+
+    def steps(remove_ids):
+        count = 0
+
+        def progress():
+            nonlocal count
+            count += 1
+
+        index._connect().set_progress_handler(progress, 100)
+        index.update(remove_ids, [])
+        return count
+
+    try:
+        one = steps(["0"])
+        assert steps([str(i) for i in range(1, 101)]) < 10 * one
+    finally:
+        index.close()
+
+
 @pytest.mark.parametrize("cjk_text", ["数据库", "データベース", "데이터베이스"])
 @pytest.mark.parametrize("query", ["Python", "SQL"])
 def test_fts5_bm25_preserves_words_adjacent_to_cjk(tmp_path, cjk_text, query):
