@@ -734,11 +734,16 @@ class HFChat(LLMInterface):
         messages = [{"role": "user", "content": prompt}]
 
         # Apply chat template if available
+        add_special_tokens = True
         if hasattr(self.tokenizer, "apply_chat_template"):
             try:
                 formatted_prompt = self.tokenizer.apply_chat_template(
                     messages, tokenize=False, add_generation_prompt=True
                 )
+                # The template already wrote the special tokens the model needs, so the
+                # tokenizer must not add them again (Llama, Gemma and Mistral would get
+                # two BOS tokens).
+                add_special_tokens = False
             except Exception as e:
                 logger.warning(f"Chat template failed, using raw prompt: {e}")
                 formatted_prompt = prompt
@@ -755,6 +760,7 @@ class HFChat(LLMInterface):
             padding=True,
             truncation=True,
             max_length=2048,
+            add_special_tokens=add_special_tokens,
         )
 
         # Move inputs to device
