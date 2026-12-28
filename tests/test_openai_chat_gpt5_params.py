@@ -131,7 +131,9 @@ def test_default_model_outlives_gpt_4o(mock_openai_cls, llm_config, monkeypatch)
 
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
 
-    assert get_llm(llm_config).model == "gpt-6-luna"
+    llm = get_llm(llm_config)
+    assert isinstance(llm, OpenAIChat)
+    assert llm.model == "gpt-6-luna"
     assert OpenAIChat().model == "gpt-6-luna"
 
 
