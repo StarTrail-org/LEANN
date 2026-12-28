@@ -418,6 +418,9 @@ Messages ({len(messages)} messages, {message_group["total_length"]} chars):
         max_length = load_kwargs.get("max_length", 1000)
         time_window_minutes = load_kwargs.get("time_window_minutes", 30)
 
+        if wechat_export_dir is None:
+            wechat_export_dir = input_dir
+
         # Default WeChat export path
         if wechat_export_dir is None:
             wechat_export_dir = "./wechat_export_test"

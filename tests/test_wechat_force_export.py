@@ -75,3 +75,46 @@ def test_force_export_controls_reuse_of_existing_exports(
 
     assert exported == expected_exports
     assert loaded == [expected_dir]
+
+
+@pytest.mark.parametrize(
+    "argv,expected_exports,expected_dirs",
+    [
+        ([], [], ["wechat_export", "wechat_export_direct"]),
+        (["--export-dir", "mine"], [], ["mine"]),
+        (["--export-dir", "./wechat_export_direct"], [], ["wechat_export_direct"]),
+        (["--export-dir", "mine", "--force-export"], ["mine"], ["mine"]),
+        (["--force-export"], ["./wechat_export"], ["wechat_export"]),
+    ],
+)
+def test_export_dir_selects_the_exports_to_load(
+    wechat_rag, monkeypatch, tmp_path, argv, expected_exports, expected_dirs
+):
+    monkeypatch.chdir(tmp_path)
+    for name in ["wechat_export", "wechat_export_direct", "mine"]:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "Alice.json").write_text("[]")
+
+    exported, loaded = [], []
+
+    def fake_export(self, export_dir):
+        exported.append(export_dir)
+        return Path(export_dir)
+
+    def fake_load(self, **kwargs):
+        loaded.append(kwargs["wechat_export_dir"])
+        return []
+
+    reader = wechat_rag.WeChatHistoryReader
+    monkeypatch.setattr(reader, "export_wechat_chat_history", fake_export)
+    monkeypatch.setattr(reader, "load_data", fake_load)
+    rag = object.__new__(wechat_rag.WeChatRAG)
+    parser = argparse.ArgumentParser()
+    rag._add_specific_arguments(parser)
+    args = parser.parse_args(argv)
+    args.max_items = -1
+
+    asyncio.run(wechat_rag.WeChatRAG.load_data(rag, args))
+
+    assert exported == expected_exports
+    assert loaded == expected_dirs
