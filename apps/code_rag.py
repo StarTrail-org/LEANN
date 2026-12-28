@@ -4,6 +4,7 @@ Specialized for code repositories with automatic language detection and
 optimized chunking parameters.
 """
 
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -89,6 +90,9 @@ class CodeRAG(BaseRAGExample):
         if not repo_path.exists():
             raise ValueError(f"Repository directory not found: {args.repo_dir}")
 
+        repo_abs = Path(os.path.abspath(args.repo_dir))
+        exclude_dirs = set(args.exclude_dirs)
+
         # Create exclusion filter
         def file_filter(file_path: str) -> bool:
             """Filter out unwanted files and directories."""
@@ -102,10 +106,10 @@ class CodeRAG(BaseRAGExample):
             except Exception:
                 return False
 
-            # Check if in excluded directory
-            for exclude_dir in args.exclude_dirs:
-                if exclude_dir in path.parts:
-                    return False
+            # Check if any repo-relative path component is excluded
+            rel_parts = Path(os.path.abspath(file_path)).relative_to(repo_abs).parts
+            if any(part in exclude_dirs for part in rel_parts):
+                return False
 
             return True
 
