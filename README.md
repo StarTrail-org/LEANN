@@ -295,7 +295,7 @@ If you are using it for embedding, set the `--embedding-mode openai` flag and sp
 
 Below is a list of base URLs for common providers to get you started.
 
-For hosted providers tested end to end with LEANN, with copy-paste commands, see [OpenAI-Compatible Providers](docs/openai-compatible-providers.md).
+For hosted providers that contributors have tested with LEANN, with copy-paste commands, see [OpenAI-Compatible Providers](docs/openai-compatible-providers.md).
 
 
 ### 🖥️ Local Inference Engines (Recommended for full privacy)

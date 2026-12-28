@@ -35,3 +35,5 @@ leann ask my-notes \
 ```
 
 Either side can also point at a different provider, for example local embeddings with Hopscotch chat.
+
+Both embedding models return 1024-dimensional vectors. Switching to or from a provider whose embeddings have a different dimension means rebuilding the index. Rebuild after switching between these two models as well: the dimension matches, but vectors from one model are not comparable with the other's.
