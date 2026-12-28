@@ -5,7 +5,6 @@ This example demonstrates how to build a RAG system on your iMessage conversatio
 """
 
 import asyncio
-from pathlib import Path
 from typing import Any
 
 from leann.chunking_utils import create_text_chunks
@@ -71,8 +70,7 @@ class IMessageRAG(BaseRAGExample):
         try:
             if args.db_path:
                 # Use custom database path
-                db_dir = str(Path(args.db_path).parent)
-                documents = reader.load_data(input_dir=db_dir)
+                documents = reader.load_data(input_dir=args.db_path)
             else:
                 # Use default macOS location
                 documents = reader.load_data()
