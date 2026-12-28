@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from leann.readers import decode_attributed_body
 from llama_index.core import Document
 from llama_index.core.readers.base import BaseReader
 
@@ -115,6 +116,10 @@ class IMessageReader(BaseReader):
             SELECT
                 m.ROWID as message_id,
                 m.text,
+                CASE
+                    WHEN COALESCE(m.text, '') = '' AND typeof(m.attributedBody) = 'blob'
+                    THEN m.attributedBody
+                END,
                 m.date,
                 m.is_from_me,
                 m.service,
@@ -126,7 +131,7 @@ class IMessageReader(BaseReader):
             LEFT JOIN chat_message_join cmj ON m.ROWID = cmj.message_id
             LEFT JOIN chat c ON cmj.chat_id = c.ROWID
             LEFT JOIN handle h ON m.handle_id = h.ROWID
-            WHERE m.text IS NOT NULL AND m.text != ''
+            WHERE (m.text IS NOT NULL AND m.text != '') OR m.attributedBody IS NOT NULL
             ORDER BY c.ROWID, m.date
             """
 
@@ -138,6 +143,7 @@ class IMessageReader(BaseReader):
                 (
                     message_id,
                     text,
+                    attributed_body,
                     date,
                     is_from_me,
                     service,
@@ -146,6 +152,10 @@ class IMessageReader(BaseReader):
                     handle_id,
                     chat_id,
                 ) = row
+
+                text = text or decode_attributed_body(attributed_body)
+                if not text:
+                    continue
 
                 message = {
                     "message_id": message_id,
