@@ -121,3 +121,31 @@ def test_non_reasoning_model_ignores_thinking_budget(mock_openai_cls, model):
 
     assert "reasoning_effort" not in params
     assert "thinking_budget" not in params
+
+
+@pytest.mark.parametrize("llm_config", [None, {"type": "openai", "api_key": "test-key"}])
+@patch("openai.OpenAI")
+def test_default_model_outlives_gpt_4o(mock_openai_cls, llm_config, monkeypatch):
+    # OpenAI shuts down gpt-4o on 2027-01-14.
+    from leann.chat import OpenAIChat, get_llm
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    assert get_llm(llm_config).model == "gpt-6-luna"
+    assert OpenAIChat().model == "gpt-6-luna"
+
+
+@pytest.mark.parametrize(
+    ("model", "kwargs", "sent"),
+    [
+        ("gpt-6-luna", {}, False),
+        ("gpt-6-luna", {"thinking_budget": "low"}, False),
+        ("gpt-6-luna", {"reasoning_effort": "none"}, True),
+        ("gpt-4o", {}, True),
+    ],
+)
+@patch("openai.OpenAI")
+def test_default_model_takes_top_p_only_without_reasoning(mock_openai_cls, model, kwargs, sent):
+    params = _sent_params(mock_openai_cls, model, top_p=0.8, **kwargs)
+
+    assert ("top_p" in params) is sent
