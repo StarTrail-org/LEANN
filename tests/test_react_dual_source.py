@@ -115,6 +115,31 @@ def test_react_label_boundaries():
     assert agent._parse_llm_response(query) == (query, "leann_search:Example Final Answer: field")
 
 
+def test_fallback_tool_calls_preserve_tool_name_and_word_boundary():
+    """Fallback single-line parsing keeps tool names and ignores non-tool substrings."""
+    agent = ReActAgent(searcher=_make_searcher(), llm=MagicMock())
+    assert agent._parse_llm_response('web_search("Python 3.13 features")') == (
+        'web_search("Python 3.13 features")',
+        "web_search:Python 3.13 features",
+    )
+    assert agent._parse_llm_response('WEB_SEARCH("Python 3.13 features")') == (
+        'WEB_SEARCH("Python 3.13 features")',
+        "web_search:Python 3.13 features",
+    )
+    assert agent._parse_llm_response('visit_page("https://example.com")') == (
+        'visit_page("https://example.com")',
+        "visit_page:https://example.com",
+    )
+    assert agent._parse_llm_response('web_search("Example Final Answer: field")') == (
+        'web_search("Example Final Answer: field")',
+        "web_search:Example Final Answer: field",
+    )
+    assert agent._parse_llm_response('research("climate change")') == (
+        'research("climate change")',
+        None,
+    )
+
+
 def test_web_only_routing():
     """Agent uses web_search for web queries (mocked)."""
     searcher = _make_searcher()

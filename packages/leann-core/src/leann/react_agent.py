@@ -30,7 +30,9 @@ def _find_react_field(response: str) -> re.Match[str] | None:
     """Prefer the first protocol line, but also accept single-line model replies."""
     label = r"((?:Action:\s*)?Final Answer:|Action:)"
     field = re.search(r"^[ \t]*" + label, response, re.MULTILINE)
-    if field or re.match(r"\s*(?:leann_)?search\(", response, re.IGNORECASE):
+    if field or re.match(
+        r"\s*(?:leann_search|web_search|visit_page|search)\(", response, re.IGNORECASE
+    ):
         return field
     return re.search(label, response)
 
@@ -167,10 +169,17 @@ class ReActAgent:
                 if tool_name == "search":
                     tool_name = "leann_search"
                 action = f"{tool_name}:{match.group(3)}"
-        elif "search(" in response.lower():
-            match = re.search(r"""search\((["'])(.+?)\1\)""", response, re.IGNORECASE)
+        else:
+            match = re.search(
+                r"""\b(web_search|leann_search|visit_page|search)\((["'])(.+?)\2\)""",
+                response,
+                re.IGNORECASE,
+            )
             if match:
-                action = f"leann_search:{match.group(2)}"
+                tool_name = match.group(1).lower()
+                if tool_name == "search":
+                    tool_name = "leann_search"
+                action = f"{tool_name}:{match.group(3)}"
 
         return thought, action
 
