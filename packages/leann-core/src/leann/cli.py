@@ -424,7 +424,7 @@ Examples:
                 "--embedding-mode",
                 type=str,
                 default="sentence-transformers",
-                choices=["sentence-transformers", "openai", "mlx", "ollama"],
+                choices=["sentence-transformers", "openai", "mlx", "ollama", "gemini"],
                 help="Embedding backend mode (default: sentence-transformers)",
             )
             target_parser.add_argument(
@@ -476,7 +476,7 @@ Examples:
             "--embedding-mode",
             type=str,
             default="sentence-transformers",
-            choices=["sentence-transformers", "openai", "mlx", "ollama"],
+            choices=["sentence-transformers", "openai", "mlx", "ollama", "gemini"],
             help="Embedding backend mode (default: sentence-transformers)",
         )
         build_parser.add_argument(
@@ -1008,7 +1008,7 @@ Examples:
                 "--embedding-mode",
                 type=str,
                 default="sentence-transformers",
-                choices=["sentence-transformers", "openai", "mlx", "ollama"],
+                choices=["sentence-transformers", "openai", "mlx", "ollama", "gemini"],
                 help="Embedding backend",
             )
             p.add_argument("--embedding-host", type=str, default=None, help="Ollama embedding host")

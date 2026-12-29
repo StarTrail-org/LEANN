@@ -30,6 +30,7 @@ def test_hnsw_server_help_has_daemon_and_warmup_flags():
     assert "--enable-warmup" in out
     assert "--daemon-mode" in out
     assert "--daemon-ttl" in out
+    assert "gemini" in out
 
 
 def test_diskann_server_help_has_daemon_and_warmup_flags():
@@ -37,3 +38,18 @@ def test_diskann_server_help_has_daemon_and_warmup_flags():
     assert "--enable-warmup" in out
     assert "--daemon-mode" in out
     assert "--daemon-ttl" in out
+    assert "gemini" in out
+
+
+def test_cli_accepts_gemini_embedding_mode():
+    from leann.cli import LeannCLI
+
+    parser = LeannCLI().create_parser()
+    build_args = parser.parse_args(["build", "my-idx", "--embedding-mode", "gemini"])
+    assert build_args.embedding_mode == "gemini"
+    slack_args = parser.parse_args(
+        ["index-slack", "--mcp-server", "slack", "--embedding-mode", "gemini"]
+    )
+    assert slack_args.embedding_mode == "gemini"
+    browser_args = parser.parse_args(["index-browser", "--embedding-mode", "gemini"])
+    assert browser_args.embedding_mode == "gemini"
