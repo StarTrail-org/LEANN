@@ -1138,8 +1138,16 @@ Examples:
 
         def matches(file_path) -> bool:
             path = Path(file_path)
-            if use_essential_patterns and any(part in essential_patterns for part in path.parts):
-                return True
+            if use_essential_patterns:
+                try:
+                    rel_parts = path.relative_to(root).parts
+                except ValueError:
+                    try:
+                        rel_parts = path.resolve().relative_to(root).parts
+                    except ValueError:
+                        rel_parts = path.parts
+                if any(part in essential_patterns for part in rel_parts):
+                    return True
             ignored, rules = scope(path.parent)
             return ignored or handle_negation(path.as_posix(), rules)
 
