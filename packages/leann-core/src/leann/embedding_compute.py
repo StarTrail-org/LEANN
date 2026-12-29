@@ -508,7 +508,7 @@ def compute_embeddings(
         adaptive_optimization = False  # User-specified batch_size takes precedence
 
     # The OpenAI and Ollama functions apply the document template themselves
-    if mode in ("sentence-transformers", "mlx", "gemini"):
+    if not is_query and mode in ("sentence-transformers", "mlx", "gemini"):
         prompt_template = provider_options.get("build_prompt_template") or provider_options.get(
             "prompt_template"
         )
