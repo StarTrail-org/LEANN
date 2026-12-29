@@ -163,3 +163,19 @@ def test_nested_gitignore_rules_take_precedence_as_in_git(tmp_path):
     }
 
     assert ignored == {"notes.txt", "keep/draft.txt", "build/out.md"}
+
+
+def test_essential_patterns_only_match_paths_relative_to_docs_root(tmp_path):
+    """Ancestor directories named like venv/.venv/node_modules must not exclude docs_dir files."""
+    docs = tmp_path / "venv" / "docs"
+    (docs / "sub").mkdir(parents=True)
+    (docs / ".venv").mkdir()
+    note = docs / "sub" / "notes.md"
+    nested_venv_file = docs / ".venv" / "lib.py"
+    note.write_text("Project notes inside an ancestor venv directory.", encoding="utf-8")
+    nested_venv_file.write_text("x = 1", encoding="utf-8")
+
+    matches = LeannCLI()._build_gitignore_parser(str(docs), announce=False)
+
+    assert not matches(note.resolve().as_posix())
+    assert matches(nested_venv_file.resolve().as_posix())
