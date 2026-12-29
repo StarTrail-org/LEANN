@@ -140,6 +140,10 @@ class TestTokenTruncation:
             f"Truncated text should be ≤50 tokens, got {truncated_token_count}"
         )
 
+    def test_truncate_inside_utf8_character(self):
+        # The third cl100k_base token contains only the start of 世.
+        assert truncate_to_token_limit(["Hello 世界。"], token_limit=3) == ["Hello "]
+
     def test_truncate_multiple_texts_mixed_lengths(self, tokenizer):
         """Verify multiple texts with mixed lengths are handled correctly.
 

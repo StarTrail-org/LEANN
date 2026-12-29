@@ -34,3 +34,10 @@ def test_truncate_literal_special_token():
 def test_short_literal_special_token_is_preserved():
     text = "<|endoftext|>"
     assert validate_chunk_token_limits([text], max_tokens=32) == ([text], 0)
+
+
+def test_truncation_keeps_only_complete_utf8_characters():
+    # Four bytes cut through the CJK character and emoji, but include a literal U+FFFD.
+    chunks, truncated = validate_chunk_token_limits(["ab界z", "a🚀z", "a\ufffdz"], max_tokens=4)
+    assert chunks == ["ab", "a", "a\ufffd"]
+    assert truncated == 3
