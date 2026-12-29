@@ -1,5 +1,8 @@
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import numpy as np
+import pytest
+from leann.api import BACKEND_REGISTRY, LeannBuilder
 from leann.integrations.llamaindex import LeannHybridRetriever, _results_to_nodes
 from llama_index.core.schema import NodeWithScore
 
@@ -46,3 +49,25 @@ def test_leann_hybrid_retriever_bm25_weight(mock_searcher):
     # Test clamping
     retriever4 = LeannHybridRetriever("dummy_path", bm25_weight=1.5)
     assert retriever4._gemma == 0.0  # clamped to 1.0 -> 0.0 gemma
+
+
+@pytest.mark.parametrize(
+    ("weight", "options", "expected_warmups"),
+    [(1.0, {}, 0), (1.5, {}, 0), (1.0, {"enable_warmup": True}, 1)],
+)
+def test_keyword_only_warmup(tmp_path, monkeypatch, weight, options, expected_warmups):
+    """Keyword retrieval uses the FTS5 index and only warms embeddings on request."""
+    backend = Mock()
+    monkeypatch.setitem(BACKEND_REGISTRY, "keyword-test", backend)
+    path = str(tmp_path / "docs.leann")
+    builder = LeannBuilder(backend_name="keyword-test", dimensions=2)
+    builder.add_text("coral reefs")
+    builder.build_index_from_arrays(path, ["reef"], np.zeros((1, 2), dtype=np.float32))
+
+    retriever = LeannHybridRetriever(path, top_k=1, bm25_weight=weight, **options)
+    with retriever._searcher:
+        hits = retriever.retrieve("coral")
+
+    assert [hit.node.id_ for hit in hits] == ["reef"]
+    assert backend.searcher.return_value.compute_query_embedding.call_count == expected_warmups
+    backend.searcher.return_value.search.assert_not_called()
