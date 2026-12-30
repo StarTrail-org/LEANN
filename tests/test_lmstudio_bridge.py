@@ -23,6 +23,7 @@ The function contract:
   5. Log errors at debug level (not warning/error)
 """
 
+import os
 import subprocess
 from unittest.mock import Mock
 
@@ -415,3 +416,21 @@ module.exports = {{ LMStudioClient }};
         )
 
         assert limit is None
+
+
+def test_query_lmstudio_builds_node_path_for_this_os(monkeypatch):
+    """npm is resolved to its full path and NODE_PATH uses the OS separator."""
+    calls = []
+
+    def mock_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        stdout = "global_modules" if cmd[1:] == ["root", "-g"] else '{"contextLength": 512}'
+        return Mock(returncode=0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr("shutil.which", lambda name: f"/resolved/{name}.cmd")
+    monkeypatch.setattr("subprocess.run", mock_run)
+    monkeypatch.setenv("NODE_PATH", "existing_modules")
+
+    assert _query_lmstudio_context_limit("model", "ws://localhost:1234") == 512
+    assert calls[0][0][0] == "/resolved/npm.cmd"
+    assert calls[1][1]["env"]["NODE_PATH"] == f"global_modules{os.pathsep}existing_modules"
