@@ -3,6 +3,7 @@
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import fitz
 import pytest
@@ -61,9 +62,8 @@ def test_pdf_chunks_carry_the_same_metadata_as_other_files(tmp_path, monkeypatch
             lambda *args, **kwargs: splitter(*args, **kwargs, tokenizer=str.split),
         )
     monkeypatch.chdir(tmp_path)
-    chunks = cli.LeannCLI().load_documents(
-        str(documents), args=SimpleNamespace(use_ast_chunking=use_ast_chunking)
-    )
+    args = cast(Any, SimpleNamespace(use_ast_chunking=use_ast_chunking))
+    chunks = cli.LeannCLI().load_documents(str(documents), args=args)
 
     metadata = {Path(chunk["metadata"]["source"]).name: chunk["metadata"] for chunk in chunks}
     report, notes = metadata["report.pdf"], metadata["notes.md"]
