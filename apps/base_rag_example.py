@@ -4,6 +4,8 @@ Provides common parameters and functionality for all RAG examples.
 """
 
 import argparse
+import io
+import sys
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
@@ -70,6 +72,14 @@ except ImportError:
 
 
 dotenv.load_dotenv()
+
+
+# Before Python 3.15, Windows encodes piped or redirected output with the ANSI
+# code page (cp1252, GBK, ...), which can't hold the emoji the examples print.
+# Done at import time because some examples print before calling run().
+for _stream in (sys.stdout, sys.stderr):
+    if isinstance(_stream, io.TextIOWrapper):
+        _stream.reconfigure(encoding="utf-8", errors=_stream.errors)
 
 
 class BaseRAGExample(ABC):
