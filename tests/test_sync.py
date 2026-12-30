@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from leann.sync import FileSynchronizer, MerkleTree, hash_data
 
@@ -81,6 +81,19 @@ class TestFileSynchronizer(unittest.TestCase):
             fs = FileSynchronizer(root_dir=temp_dir, auto_load=False)
             result = fs.generate_file_hashes()
             assert result == {str(file_path.resolve()): hash_data(file_path.read_bytes())}
+
+    def test_new_snapshot_does_not_claim_unreadable_files_were_indexed(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            file_path = Path(temp_dir) / "note.txt"
+            file_path.write_text("alpha", encoding="utf-8")
+            fs = FileSynchronizer(
+                explicit_files=[str(file_path)], snapshot_path=str(Path(temp_dir) / "snapshot")
+            )
+            fs.create_snapshot()
+            with patch("leann.sync._hash_file_bytes", side_effect=PermissionError):
+                assert fs.check_for_changes() == ([], [], [])
+                fs.create_snapshot()
+            assert fs.detect_changes() == ([str(file_path.resolve())], [], [])
 
     def test_generate_file_hashes_skips_binary_extensions(self):
         with tempfile.TemporaryDirectory() as temp_dir:

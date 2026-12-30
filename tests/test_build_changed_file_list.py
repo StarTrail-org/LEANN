@@ -71,6 +71,36 @@ def test_a_deleted_file_leaves_the_index(build, tmp_path):
     assert build(a, b) == ["alpha", "bravo"]
 
 
+@pytest.mark.parametrize("backend", ["ivf"], indirect=True)
+@pytest.mark.parametrize("explicit_files", [False, True], ids=["directory", "explicit-files"])
+def test_a_temporarily_unreadable_file_keeps_its_indexed_passages(
+    build, tmp_path, monkeypatch, explicit_files
+):
+    from leann import sync
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    a, b = _write(docs, a="alpha", b="bravo")
+    paths = (a, b) if explicit_files else (docs,)
+    assert build(*paths) == ["alpha", "bravo"]
+
+    b.write_text("bravo edited", encoding="utf-8")
+    hash_file = sync._hash_file_bytes
+
+    def hash_with_read_failure(path):
+        if path == b.resolve():
+            raise PermissionError("source is temporarily unreadable")
+        return hash_file(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "_hash_file_bytes", hash_with_read_failure)
+        assert build(*paths) == ["alpha", "bravo"]
+
+    assert build(*paths) == ["alpha", "bravo edited"]
+    b.unlink()
+    assert build(*paths) == ["alpha"]
+
+
 def test_an_edited_file_named_alone_replaces_its_old_passages(build, backend, tmp_path):
     if backend != "ivf":
         pytest.skip("HNSW cannot remove passages in place")
