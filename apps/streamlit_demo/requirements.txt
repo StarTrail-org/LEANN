@@ -1,0 +1,4 @@
+streamlit>=1.41,<2
+leann-core==0.3.9
+leann-backend-hnsw==0.3.9
+PyPDF2>=3.0.0,<4
