@@ -41,6 +41,7 @@ def _ollama_url(value: str) -> str:
         hostport = f"[{hostport}]"  # a bare IPv6 address
     elif hostport.startswith(":"):
         hostport = f"localhost{hostport}"
+    hostport = hostport.removesuffix(":")  # an empty port means the default
     if not re.search(r":\d+$", hostport):
         hostport = f"{hostport}:{_DEFAULT_OLLAMA_PORT}"
     return f"http://{hostport}{slash}{path}"

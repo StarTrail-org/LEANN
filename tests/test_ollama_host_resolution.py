@@ -57,6 +57,9 @@ def test_ollama_host_env_gets_a_scheme(monkeypatch, value, expected):
         ("::1", "http://[::1]:11434"),
         ("[::1]", "http://[::1]:11434"),
         ("[::1]:8080", "http://[::1]:8080"),
+        ("myhost:", "http://myhost:11434"),
+        ("[::1]:", "http://[::1]:11434"),
+        ("fe80::", "http://[fe80::]:11434"),
         ("ollama.com", "https://ollama.com"),
     ],
 )
