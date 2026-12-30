@@ -13,7 +13,7 @@ from leann.chat import get_llm
 from PyPDF2 import PdfReader
 
 st.set_page_config(
-    page_title="LEANN | Personal Knowledge Search",
+    page_title="LEANN | Knowledge Workspace",
     page_icon="🔎",
     layout="wide",
 )
@@ -151,72 +151,243 @@ def apply_styles() -> None:
     st.markdown(
         """
         <style>
-        .stApp, [data-testid="stAppViewContainer"] { background: #f5f7fb; color: #17233c; }
-        [data-testid="stHeader"] { background: rgba(245,247,251,.92); }
-        [data-testid="stSidebar"] { background: #fff; border-right: 1px solid #e6eaf2; }
+        :root {
+            --ink: #17243a; --muted: #68768c; --line: #e4e9f1;
+            --accent: #365ce8; --surface: #fff; --canvas: #f6f8fb;
+        }
+        .stApp, [data-testid="stAppViewContainer"] {
+            background: var(--canvas); color: var(--ink);
+        }
+        [data-testid="stHeader"] { background: rgba(246,248,251,.94); }
         [data-testid="stMainBlockContainer"] {
-            max-width: 1120px; padding-top: 1.5rem; padding-bottom: 3rem;
+            max-width: 1360px; padding: 2rem 2.5rem 4rem;
         }
         [data-testid="stMarkdownContainer"] h1,
         [data-testid="stMarkdownContainer"] h2,
-        [data-testid="stMarkdownContainer"] h3 { color: #17233c; letter-spacing: -.025em; }
-        [data-testid="stMarkdownContainer"] p { color: #52617a; }
+        [data-testid="stMarkdownContainer"] h3,
+        [data-testid="stMarkdownContainer"] h4 { color: var(--ink); letter-spacing: -.025em; }
+        [data-testid="stMarkdownContainer"] p { color: var(--muted); }
+        [data-testid="stSidebar"] {
+            background: #111a2b; border-right: 1px solid #253149;
+        }
+        [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h1,
+        [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h2,
+        [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h3,
+        [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h4 {
+            color: #f4f7fc;
+        }
+        [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p {
+            color: #aab6c9;
+        }
+        [data-testid="stSidebar"] [data-testid="stExpander"] {
+            background: #172237; border: 1px solid #2a3851; border-radius: 10px;
+        }
+        [data-testid="stSidebar"] input {
+            background: #111a2b; color: #f4f7fc;
+        }
         div[data-testid="stVerticalBlockBorderWrapper"] {
-            background: #fff; border-color: #e5eaf2; border-radius: 16px;
+            background: var(--surface); border-color: var(--line); border-radius: 14px;
         }
         .stButton > button {
-            min-height: 42px; border-radius: 10px; border-color: #d8dfeb;
-            font-weight: 600; transition: all .15s ease;
+            min-height: 42px; border-radius: 9px; border-color: #d7deea;
+            font-weight: 650; transition: all .15s ease;
         }
         .stButton > button[kind="primary"] {
-            background: #4659d5; border-color: #4659d5; color: #fff;
+            background: var(--accent); border-color: var(--accent); color: #fff;
         }
         .stButton > button[kind="primary"]:hover {
-            background: #3548c4; border-color: #3548c4; color: #fff;
+            background: #294bd0; border-color: #294bd0; color: #fff;
         }
-        .leann-brand {
-            color: #17233c; font-size: 1.05rem; font-weight: 800;
-            letter-spacing: .02em; margin-bottom: 1.25rem;
+        .stButton > button p, .stFormSubmitButton > button p {
+            color: inherit; font-weight: 650; margin: 0;
         }
-        .leann-brand span { color: #63718a; font-size: .72rem; font-weight: 600; }
-        .leann-hero {
-            padding: 2.5rem 2.7rem; border-radius: 22px; color: #fff;
-            background: linear-gradient(120deg, #17264c 0%, #263f7d 58%, #347b91 100%);
-            box-shadow: 0 18px 40px rgba(24, 42, 83, .16); margin: .5rem 0 1.5rem;
+        .stButton > button[kind="primary"] p,
+        .stFormSubmitButton > button[kind="primary"] p { color: #fff; }
+        [data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked) > div {
+            background-color: transparent !important; border-color: var(--accent) !important;
         }
-        .leann-hero .eyebrow {
-            color: #b9d5ff; font-size: .74rem; font-weight: 700;
+        [data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked) > div > div {
+            background-color: var(--accent) !important;
+        }
+        [data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked)
+        [data-testid="stMarkdownContainer"] {
+            background-color: transparent !important; color: var(--ink) !important;
+        }
+        [data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked)
+        [data-testid="stMarkdownContainer"] p { color: var(--ink) !important; }
+        .brand-lockup {
+            align-items: center; display: flex; gap: .7rem; margin: .5rem 0 2rem;
+        }
+        .brand-mark {
+            align-items: center; background: linear-gradient(145deg,#5277ff,#3155df);
+            border-radius: 10px; color: #fff; display: flex; font-size: 1rem;
+            font-weight: 800; height: 38px; justify-content: center; width: 38px;
+        }
+        .brand-name { color: #f4f7fc; font-size: .98rem; font-weight: 750; }
+        .brand-caption {
+            color: #8e9bb0; font-size: .64rem; font-weight: 700;
+            letter-spacing: .12em; margin-top: .12rem;
+        }
+        .section-label {
+            color: #8290a5; font-size: .67rem; font-weight: 750;
             letter-spacing: .13em; text-transform: uppercase;
         }
-        .leann-hero .headline {
-            color: #fff; font-size: clamp(2rem, 4vw, 3.15rem);
-            font-weight: 800; line-height: 1.08; letter-spacing: -.045em;
-            margin: .8rem 0;
+        .sidebar-nav {
+            background: #1b2940; border: 1px solid #2b3a53; border-radius: 9px;
+            color: #f2f5fb; font-size: .88rem; font-weight: 650;
+            margin: .55rem 0 1.5rem; padding: .7rem .8rem;
         }
-        .leann-hero .copy { color: #d5e1f5; font-size: 1.05rem; max-width: 700px; }
-        .leann-hero .chips { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: 1.35rem; }
-        .leann-hero .chip {
-            color: #e5edff; background: rgba(255,255,255,.12);
-            border: 1px solid rgba(255,255,255,.16); border-radius: 999px;
-            font-size: .78rem; padding: .38rem .7rem;
+        .sidebar-dot {
+            background: #42c995; border-radius: 50%; display: inline-block;
+            height: 7px; margin-right: .5rem; vertical-align: 1px; width: 7px;
         }
-        .leann-step {
-            background: #fff; border: 1px solid #e5eaf2; border-radius: 15px;
-            min-height: 112px; padding: 1rem 1.1rem;
+        .sidebar-dot.waiting { background: #e8ad48; }
+        .topline {
+            align-items: center; color: #5e6d84; display: flex; flex-wrap: wrap;
+            font-size: .73rem; font-weight: 750; justify-content: space-between;
+            letter-spacing: .11em; margin-bottom: 1.2rem; text-transform: uppercase;
         }
-        .leann-step .number { color: #5264d8; font-size: .76rem; font-weight: 800; }
-        .leann-step .title { color: #17233c; font-weight: 700; margin: .35rem 0 .15rem; }
-        .leann-step .detail { color: #65738b; font-size: .84rem; }
-        .leann-kicker {
-            color: #596bd8; font-size: .73rem; font-weight: 800;
-            letter-spacing: .12em; text-transform: uppercase;
+        .topline-badges { align-items: center; display: flex; gap: .5rem; }
+        .environment-badge, .state-badge {
+            background: #edf1ff; border: 1px solid #dce4ff; border-radius: 999px;
+            color: #4059be; font-size: .68rem; font-weight: 750;
+            letter-spacing: .04em; padding: .36rem .65rem;
         }
-        .stTabs [data-baseweb="tab-list"] { gap: .45rem; }
-        .stTabs [data-baseweb="tab"] { border-radius: 10px 10px 0 0; }
+        .state-badge.ready {
+            background: #eaf8f1; border-color: #d2f0e0; color: #19835c;
+        }
+        .state-badge.setup {
+            background: #fff6e8; border-color: #f4e4c4; color: #9a6717;
+        }
+        .source-summary {
+            align-items: center; background: #f8faff; border: 1px solid #e8edf6;
+            border-radius: 11px; display: flex; gap: .8rem; margin: .7rem 0;
+            padding: .9rem;
+        }
+        .source-icon {
+            align-items: center; background: #e9efff; border-radius: 9px;
+            color: #3e5fd0; display: flex; font-size: .8rem; font-weight: 800;
+            height: 38px; justify-content: center; width: 38px;
+        }
+        .source-title { color: #1d2b43; font-size: .9rem; font-weight: 700; }
+        .source-description { color: #758198; font-size: .76rem; margin-top: .16rem; }
+        .settings-list { margin: .8rem 0 .25rem; }
+        .settings-row {
+            border-bottom: 1px solid #edf0f5; display: flex; font-size: .83rem;
+            justify-content: space-between; padding: .7rem 0;
+        }
+        .settings-row:last-child { border-bottom: 0; }
+        .settings-label { color: #77849a; }
+        .settings-value { color: #263650; font-weight: 650; text-align: right; }
+        .privacy-note {
+            background: #f1f7ff; border: 1px solid #e1ecfb; border-radius: 10px;
+            color: #526a8b; font-size: .8rem; line-height: 1.5; margin-top: 1rem;
+            padding: .8rem .9rem;
+        }
+        [data-testid="stMetric"] {
+            background: #fff; border: 1px solid var(--line);
+            border-radius: 12px; padding: .9rem 1rem;
+        }
+        [data-testid="stMetricLabel"] { color: #738097; }
+        .stTabs [data-baseweb="tab-list"] { border-bottom: 1px solid var(--line); gap: .8rem; }
+        .stTabs [data-baseweb="tab"] { font-weight: 650; }
+        @media (max-width: 760px) {
+            [data-testid="stMainBlockContainer"] { padding: 1.2rem 1rem 2.5rem; }
+            .topline { gap: .7rem; }
+        }
         </style>
         """,
         unsafe_allow_html=True,
     )
+
+
+def render_source_picker() -> tuple[str, list[tuple[str, str]]]:
+    st.markdown("#### Select your knowledge sources")
+    st.caption("Start with a guided sample, or bring a small set of your own files.")
+    source_mode = st.radio(
+        "Source type",
+        ("LEANN project sample", "Upload documents"),
+        horizontal=True,
+        label_visibility="collapsed",
+        key="source_mode",
+    )
+    documents: list[tuple[str, str]] = []
+    if source_mode == "LEANN project sample":
+        documents = load_sample_documents()
+        st.markdown(
+            """
+            <div class="source-summary">
+              <div class="source-icon">L</div>
+              <div>
+                <div class="source-title">LEANN project sample</div>
+                <div class="source-description">Curated project docs and source code</div>
+              </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.caption(f"{len(documents)} files ready · no upload required")
+        with st.expander("Preview sample files"):
+            for name, _ in documents:
+                st.write(name)
+    else:
+        st.caption("PDF, text, Markdown, code, and configuration files are supported.")
+        uploads = st.file_uploader(
+            "Drop files here or browse",
+            type=sorted(SUPPORTED_TEXT_EXTENSIONS | {".pdf"}),
+            accept_multiple_files=True,
+            label_visibility="collapsed",
+        )
+        if uploads:
+            if len(uploads) > MAX_FILES:
+                st.error(f"Choose no more than {MAX_FILES} files.")
+                st.stop()
+            total_bytes = sum(upload.size for upload in uploads)
+            if total_bytes > MAX_TOTAL_UPLOAD_BYTES:
+                st.error("The combined upload limit is 10 MB.")
+                st.stop()
+            if any(upload.size > MAX_FILE_BYTES for upload in uploads):
+                st.error("Each file must be no larger than 5 MB.")
+                st.stop()
+            documents = [
+                (upload.name, read_uploaded_file(upload.name, upload.getvalue()))
+                for upload in uploads
+            ]
+            st.success(f"{len(documents)} file(s) ready to index.")
+    return source_mode, documents
+
+
+def build_index(documents: list[tuple[str, str]], index_path: Path, workspace_dir: Path) -> bool:
+    try:
+        chunks = prepare_chunks(documents)
+    except ValueError as exc:
+        st.error(str(exc))
+        return False
+
+    workspace_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    clear_searcher(str(index_path))
+    builder = LeannBuilder(
+        backend_name="hnsw",
+        embedding_model=EMBEDDING_MODEL,
+    )
+    for chunk in chunks:
+        builder.add_text(chunk["text"], metadata=chunk["metadata"])
+
+    with st.spinner(
+        f"Building an index from {len(documents)} source(s) and "
+        f"{len(chunks)} passages. The first build downloads the embedding model."
+    ):
+        builder.build_index(str(index_path))
+
+    st.session_state.index_path = str(index_path)
+    st.session_state.index_sources = [name for name, _ in documents]
+    st.session_state.index_chunks = len(chunks)
+    st.session_state.chat_messages = []
+    st.session_state.search_results = []
+    st.session_state.last_search_query = ""
+    st.session_state.search_query = ""
+    st.success(f"Index ready — {len(chunks)} passages from {len(documents)} sources.")
+    return True
 
 
 def show_results(results: list[Any]) -> None:
@@ -297,10 +468,31 @@ def main() -> None:
 
     with st.sidebar:
         st.markdown(
-            '<div class="leann-brand">LEANN <span>KNOWLEDGE SEARCH</span></div>',
+            """
+            <div class="brand-lockup">
+              <div class="brand-mark">L</div>
+              <div>
+                <div class="brand-name">LEANN</div>
+                <div class="brand-caption">KNOWLEDGE ENGINE</div>
+              </div>
+            </div>
+            """,
             unsafe_allow_html=True,
         )
-        st.markdown("### Answer generation")
+        st.markdown('<div class="section-label">WORKSPACE</div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="sidebar-nav">Knowledge workspace</div>',
+            unsafe_allow_html=True,
+        )
+        ready_index = st.session_state.get("index_path")
+        status_text = "Index ready" if ready_index else "Waiting for sources"
+        status_class = "ready" if ready_index else "waiting"
+        st.caption(
+            f'<span class="sidebar-dot {status_class}"></span>{status_text}',
+            unsafe_allow_html=True,
+        )
+        st.divider()
+        st.markdown('<div class="section-label">AI ANSWERS</div>', unsafe_allow_html=True)
         with st.expander("Connect OpenAI (optional)"):
             openai_api_key = st.text_input(
                 "API key",
@@ -308,218 +500,203 @@ def main() -> None:
                 help="Only used to generate answers. Semantic search works without it.",
             )
             st.caption("OpenAI may charge for generated answers.")
-        st.caption(
-            "Presentation demo: files and indexes run in temporary cloud storage. "
-            "Avoid sensitive documents."
-        )
+        st.caption("Files and indexes are temporary. Avoid sensitive documents.")
 
     ready_index = st.session_state.get("index_path")
-    st.markdown('<div class="leann-kicker">LEANN · SEMANTIC SEARCH</div>', unsafe_allow_html=True)
-    if ready_index:
-        st.markdown("## Your knowledge, ready to explore")
-        st.caption("Search by meaning across the sources in your index.")
-    else:
-        st.markdown(
-            """
-            <section class="leann-hero">
-              <div class="eyebrow">A better way to find what you know</div>
-              <div class="headline">Search by meaning,<br>not just matching words.</div>
-              <div class="copy">
-                Turn project files or a few documents into a searchable knowledge space.
-                Start with the LEANN sample or bring your own sources.
-              </div>
-              <div class="chips">
-                <span class="chip">Semantic search</span>
-                <span class="chip">Compact HNSW index</span>
-                <span class="chip">Temporary demo storage</span>
-              </div>
-            </section>
-            """,
-            unsafe_allow_html=True,
-        )
+    workspace_dir = get_workspace_dir()
+    index_path = workspace_dir / "presentation-index"
+    status_badge = "READY" if ready_index else "SETUP"
+    status_class = "ready" if ready_index else "setup"
+    st.markdown(
+        f"""
+        <div class="topline">
+          <span>WORKSPACE / KNOWLEDGE SEARCH</span>
+          <span class="topline-badges">
+            <span class="environment-badge">PRESENTATION DEMO</span>
+            <span class="state-badge {status_class}">{status_badge}</span>
+          </span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
-        steps = st.columns(3)
-        for column, number, title, detail in zip(
-            steps,
-            ("01", "02", "03"),
-            ("Choose sources", "Build an index", "Ask naturally"),
-            (
-                "Use the sample or add files.",
-                "LEANN organizes passages by meaning.",
-                "Find answers with relevant sources.",
-            ),
-        ):
-            with column:
+    if ready_index:
+        st.title("Knowledge workspace")
+        st.caption("Search your indexed content or ask a question across your sources.")
+        if st.button("Add or replace sources", key="update_sources"):
+            st.session_state.show_source_setup = not st.session_state.get(
+                "show_source_setup", False
+            )
+
+        if st.session_state.get("show_source_setup", False):
+            with st.container(border=True):
+                _, documents = render_source_picker()
+                if st.button(
+                    "Rebuild knowledge index",
+                    type="primary",
+                    disabled=not documents,
+                    key="rebuild_index",
+                ):
+                    if build_index(documents, index_path, workspace_dir):
+                        st.session_state.show_source_setup = False
+                        st.rerun()
+
+        stat_columns = st.columns(3)
+        stat_columns[0].metric("Workspace status", "Ready")
+        stat_columns[1].metric("Sources", len(st.session_state.get("index_sources", [])))
+        stat_columns[2].metric("Indexed passages", st.session_state.get("index_chunks", 0))
+
+        search_column, detail_column = st.columns([1.75, 1], gap="large")
+        with search_column:
+            search_tab, chat_tab = st.tabs(["Search", "Ask your sources"])
+            with search_tab:
+                st.markdown("### Find information")
+                st.caption("Search is semantic: describe an idea, not just an exact phrase.")
+                with st.form("search_form", border=False):
+                    query = st.text_input(
+                        "Search query",
+                        placeholder="e.g. How does LEANN reduce index storage?",
+                        label_visibility="collapsed",
+                        key="search_query",
+                    )
+                    search_controls = st.columns([1, 3])
+                    top_k = search_controls[0].selectbox("Results", options=(3, 5, 8, 10), index=1)
+                    submitted = search_controls[1].form_submit_button(
+                        "Search workspace", type="primary", use_container_width=True
+                    )
+                if submitted and query.strip():
+                    results = get_searcher(ready_index).search(query.strip(), top_k=top_k)
+                    st.session_state.search_results = [
+                        {
+                            "text": result.text,
+                            "score": result.score,
+                            "metadata": result.metadata,
+                        }
+                        for result in results
+                    ]
+                    st.session_state.last_search_query = query.strip()
+
+                saved_results = st.session_state.get("search_results", [])
+                last_query = st.session_state.get("last_search_query", "")
+                if last_query:
+                    if saved_results:
+                        st.markdown(f"#### Results for “{last_query}”")
+                        show_results(saved_results)
+                    else:
+                        st.info(
+                            f"No matching passages found for “{last_query}”. Try a different query."
+                        )
+                else:
+                    st.caption("Results include source files and relevance scores.")
+            with chat_tab:
+                if not openai_api_key:
+                    st.info(
+                        "Add an OpenAI API key from the sidebar to generate synthesized answers. "
+                        "Without one, LEANN will show relevant source passages."
+                    )
+                render_chat(ready_index, openai_api_key)
+
+        with detail_column:
+            with st.container(border=True):
+                st.markdown("#### Indexed sources")
+                st.caption("Documents available in this workspace.")
+                for source in st.session_state.get("index_sources", []):
+                    st.write(f"📄 {source}")
+            with st.container(border=True):
+                st.markdown("#### Index configuration")
                 st.markdown(
-                    f"""
-                    <div class="leann-step">
-                      <div class="number">{number}</div>
-                      <div class="title">{title}</div>
-                      <div class="detail">{detail}</div>
+                    """
+                    <div class="settings-list">
+                      <div class="settings-row">
+                        <span class="settings-label">Vector backend</span>
+                        <span class="settings-value">HNSW</span>
+                      </div>
+                      <div class="settings-row">
+                        <span class="settings-label">Model</span>
+                        <span class="settings-value">all-MiniLM-L6-v2</span>
+                      </div>
+                      <div class="settings-row">
+                        <span class="settings-label">Storage</span>
+                        <span class="settings-value">Temporary</span>
+                      </div>
                     </div>
                     """,
                     unsafe_allow_html=True,
                 )
-
-    st.markdown("### 1 · Choose your starting point")
-    source_mode = st.radio(
-        "Data source",
-        ("LEANN project sample", "Upload documents"),
-        horizontal=True,
-        label_visibility="collapsed",
-        key="source_mode",
-    )
-    documents: list[tuple[str, str]] = []
-    if source_mode == "LEANN project sample":
-        documents = load_sample_documents()
-        with st.container(border=True):
-            st.markdown("### Explore the LEANN project")
-            st.caption("A ready-made set of project docs and source code. No uploads required.")
-            source_columns = st.columns([3, 1])
-            source_columns[0].markdown(f"**{len(documents)} sources** included")
-            source_columns[1].markdown("**PROJECT SAMPLE**")
-            with st.expander("View sample sources"):
-                for name, _ in documents:
-                    st.write(f"`{name}`")
+            with st.expander("Manage this demo index"):
+                st.caption(
+                    "Your index is temporary and will be removed when you clear it or the app resets."
+                )
+                if st.button("Clear temporary index"):
+                    clear_searcher(ready_index)
+                    shutil.rmtree(workspace_dir, ignore_errors=False)
+                    for key in (
+                        "workspace_dir",
+                        "index_path",
+                        "index_sources",
+                        "index_chunks",
+                        "chat_messages",
+                        "search_results",
+                        "last_search_query",
+                        "show_source_setup",
+                    ):
+                        st.session_state.pop(key, None)
+                    st.rerun()
     else:
-        with st.container(border=True):
-            st.markdown("### Add your documents")
-            st.caption("Up to five files · 5 MB each · PDF, Markdown, text, code, or config.")
-            uploads = st.file_uploader(
-                "Drop files here or browse",
-                type=sorted(SUPPORTED_TEXT_EXTENSIONS | {".pdf"}),
-                accept_multiple_files=True,
-                label_visibility="collapsed",
-            )
-            if uploads:
-                if len(uploads) > MAX_FILES:
-                    st.error(f"Choose no more than {MAX_FILES} files.")
-                    st.stop()
-                total_bytes = sum(upload.size for upload in uploads)
-                if total_bytes > MAX_TOTAL_UPLOAD_BYTES:
-                    st.error("The combined upload limit is 10 MB.")
-                    st.stop()
-                if any(upload.size > MAX_FILE_BYTES for upload in uploads):
-                    st.error("Each file must be no larger than 5 MB.")
-                    st.stop()
-                documents = [
-                    (upload.name, read_uploaded_file(upload.name, upload.getvalue()))
-                    for upload in uploads
-                ]
-                st.success(f"{len(documents)} file(s) ready to index.")
-
-    workspace_dir = get_workspace_dir()
-    index_path = workspace_dir / "presentation-index"
-    build_label = (
-        "Build LEANN sample index" if source_mode == "LEANN project sample" else "Build my index"
-    )
-    st.markdown("### 2 · Build your searchable index")
-    st.caption("The first build downloads the embedding model and may take a few minutes.")
-    if st.button(build_label, type="primary", disabled=not documents, key="build_index"):
-        try:
-            chunks = prepare_chunks(documents)
-        except ValueError as exc:
-            st.error(str(exc))
-            st.stop()
-
-        workspace_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        clear_searcher(str(index_path))
-        builder = LeannBuilder(
-            backend_name="hnsw",
-            embedding_model=EMBEDDING_MODEL,
+        st.title("Build your knowledge workspace")
+        st.caption(
+            "Create a temporary semantic index, then search or ask questions across your sources."
         )
-        for chunk in chunks:
-            builder.add_text(chunk["text"], metadata=chunk["metadata"])
-
-        with st.spinner(
-            f"Building an index from {len(documents)} source(s) and "
-            f"{len(chunks)} passages. The first build downloads the embedding model."
-        ):
-            builder.build_index(str(index_path))
-
-        st.session_state.index_path = str(index_path)
-        st.session_state.index_sources = [name for name, _ in documents]
-        st.session_state.index_chunks = len(chunks)
-        st.session_state.chat_messages = []
-        st.session_state.search_results = []
-        st.session_state.last_search_query = ""
-        st.session_state.search_query = ""
-        st.success(f"Index ready — {len(chunks)} passages from {len(documents)} sources.")
-
-    ready_index = st.session_state.get("index_path")
-    if ready_index:
-        st.divider()
-        st.markdown("### 3 · Search and explore")
-        stat_columns = st.columns([1, 1, 2])
-        stat_columns[0].metric("Sources", len(st.session_state.get("index_sources", [])))
-        stat_columns[1].metric("Passages", st.session_state.get("index_chunks", 0))
-        stat_columns[2].metric("Embedding model", "all-MiniLM-L6-v2")
-
-        search_tab, chat_tab = st.tabs(["🔍  Search", "✦  Ask your sources"])
-        with search_tab:
-            st.markdown("#### What are you looking for?")
-            with st.form("search_form", border=False):
-                query = st.text_input(
-                    "Search query",
-                    placeholder="Try: How does LEANN reduce index storage?",
-                    label_visibility="collapsed",
-                    key="search_query",
+        source_column, settings_column = st.columns([1.65, 1], gap="large")
+        with source_column:
+            with st.container(border=True):
+                source_mode, documents = render_source_picker()
+                st.caption(
+                    "First build may take a few minutes while the embedding model downloads."
                 )
-                top_k = st.slider("Number of results", min_value=1, max_value=10, value=5)
-                submitted = st.form_submit_button("Search sources", type="primary")
-            if submitted and query.strip():
-                results = get_searcher(ready_index).search(query.strip(), top_k=top_k)
-                st.session_state.search_results = [
-                    {
-                        "text": result.text,
-                        "score": result.score,
-                        "metadata": result.metadata,
-                    }
-                    for result in results
-                ]
-                st.session_state.last_search_query = query.strip()
-
-            saved_results = st.session_state.get("search_results", [])
-            last_query = st.session_state.get("last_search_query", "")
-            if last_query:
-                if saved_results:
-                    st.markdown(f"#### Results for “{last_query}”")
-                    show_results(saved_results)
-                else:
-                    st.info(
-                        f"No matching passages found for “{last_query}”. Try a different query."
-                    )
-            elif not submitted:
-                st.caption("Results include the source file and a relevance score.")
-
-        with chat_tab:
-            if not openai_api_key:
-                st.info(
-                    "Source-based retrieval works without a key. Add an OpenAI key in "
-                    "the sidebar for synthesized answers."
+                build_label = (
+                    "Create sample index"
+                    if source_mode == "LEANN project sample"
+                    else "Create search index"
                 )
-            render_chat(ready_index, openai_api_key)
-
-        with st.expander("Manage this demo index"):
-            st.caption(
-                "Your index is temporary and will be removed when you clear it or the app resets."
-            )
-            if st.button("Clear temporary index"):
-                clear_searcher(ready_index)
-                shutil.rmtree(workspace_dir, ignore_errors=False)
-                for key in (
-                    "workspace_dir",
-                    "index_path",
-                    "index_sources",
-                    "index_chunks",
-                    "chat_messages",
-                    "search_results",
-                    "last_search_query",
+                if st.button(
+                    build_label,
+                    type="primary",
+                    disabled=not documents,
+                    key="build_index",
+                    use_container_width=True,
                 ):
-                    st.session_state.pop(key, None)
-                st.rerun()
-    else:
-        st.caption("Your search workspace will appear here once the index is built.")
+                    if build_index(documents, index_path, workspace_dir):
+                        st.rerun()
+        with settings_column:
+            with st.container(border=True):
+                st.markdown("#### Index configuration")
+                st.caption("A compact, local-embedding setup designed for this demo.")
+                st.markdown(
+                    """
+                    <div class="settings-list">
+                      <div class="settings-row">
+                        <span class="settings-label">Vector backend</span>
+                        <span class="settings-value">HNSW</span>
+                      </div>
+                      <div class="settings-row">
+                        <span class="settings-label">Model</span>
+                        <span class="settings-value">all-MiniLM-L6-v2</span>
+                      </div>
+                      <div class="settings-row">
+                        <span class="settings-label">Limit</span>
+                        <span class="settings-value">300 passages</span>
+                      </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                st.markdown(
+                    '<div class="privacy-note"><strong>Temporary by design</strong><br>'
+                    "Files and indexes are stored temporarily on the demo host. "
+                    "Do not upload sensitive content.</div>",
+                    unsafe_allow_html=True,
+                )
 
 
 if __name__ == "__main__":
