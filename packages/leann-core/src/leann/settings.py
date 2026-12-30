@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 # Default fallbacks to preserve current behaviour while keeping them in one place.
-_DEFAULT_OLLAMA_HOST = "http://localhost:11434"
+_DEFAULT_OLLAMA_PORT = 11434
+_DEFAULT_OLLAMA_HOST = f"http://localhost:{_DEFAULT_OLLAMA_PORT}"
 _DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 _DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com"
 _DEFAULT_MINIMAX_BASE_URL = "https://api.minimax.io/v1"
@@ -24,10 +26,24 @@ def _clean_url(value: str) -> str:
     return value.rstrip("/") if value else value
 
 
-def _ensure_scheme(value: str) -> str:
-    """Prepend http:// when a host has no scheme (Ollama's OLLAMA_HOST is often host:port)."""
+def _ollama_url(value: str) -> str:
+    """Read a host the way Ollama reads OLLAMA_HOST: scheme, host and port are each optional.
 
-    return value if "://" in value else f"http://{value}"
+    Without a scheme, the port defaults to 11434. A value with a scheme is returned as is.
+    """
+
+    if "://" in value:
+        return value
+    hostport, slash, path = value.partition("/")
+    if hostport == "ollama.com":
+        return f"https://{value}"
+    if hostport.count(":") > 1 and not hostport.startswith("["):
+        hostport = f"[{hostport}]"  # a bare IPv6 address
+    elif hostport.startswith(":"):
+        hostport = f"localhost{hostport}"
+    if not re.search(r":\d+$", hostport):
+        hostport = f"{hostport}:{_DEFAULT_OLLAMA_PORT}"
+    return f"http://{hostport}{slash}{path}"
 
 
 def resolve_ollama_host(explicit: str | None = None) -> str:
@@ -43,7 +59,7 @@ def resolve_ollama_host(explicit: str | None = None) -> str:
 
     for candidate in candidates:
         if candidate:
-            return _clean_url(_ensure_scheme(candidate))
+            return _clean_url(_ollama_url(candidate))
 
     return _clean_url(_DEFAULT_OLLAMA_HOST)
 
