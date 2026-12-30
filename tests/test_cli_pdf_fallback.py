@@ -6,6 +6,7 @@ from pathlib import Path
 import fitz
 import pytest
 from leann import cli
+from llama_index.core.node_parser import SentenceSplitter
 
 
 @pytest.mark.parametrize("preferred_first", [False, True])
@@ -28,11 +29,9 @@ def test_pdf_fallback_loads_only_the_requested_file(tmp_path, monkeypatch, prefe
 
     monkeypatch.setattr(cli, "extract_pdf_text_with_pymupdf", preferred_parser)
     monkeypatch.setattr(cli, "extract_pdf_text_with_pdfplumber", lambda path: None)
-    splitter = cli.SentenceSplitter
     monkeypatch.setattr(
-        cli,
-        "SentenceSplitter",
-        lambda *args, **kwargs: splitter(*args, **kwargs, tokenizer=str.split),
+        "llama_index.core.node_parser.SentenceSplitter",
+        lambda *args, **kwargs: SentenceSplitter(*args, **kwargs, tokenizer=str.split),
     )
     monkeypatch.chdir(tmp_path)
     chunks = cli.LeannCLI().load_documents(str(documents), custom_file_types=".pdf")

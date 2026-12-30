@@ -12,7 +12,7 @@ Offline: no network, no model downloads.
 from codecs import BOM_UTF8, BOM_UTF16_BE, BOM_UTF16_LE, BOM_UTF32_LE
 
 import pytest
-from leann.cli import TEXT_FILE_EXTRACTOR, LeannCLI
+from leann.cli import LeannCLI, _build_text_file_extractor
 from leann.readers import FallbackTextReader
 from llama_index.core import SimpleDirectoryReader
 
@@ -26,7 +26,7 @@ def _load(tmp_path, name, raw, capsys):
         str(tmp_path),
         encoding="utf-8",
         required_exts=[path.suffix],
-        file_extractor=TEXT_FILE_EXTRACTOR,
+        file_extractor=_build_text_file_extractor(),
         filename_as_id=True,
     ).load_data()
     assert len(docs) == 1
@@ -73,9 +73,10 @@ def test_fallback_reader_decodes_cp1252_punctuation(tmp_path):
 
 
 def test_text_file_extractor_covers_plain_text_extensions():
+    extractor = _build_text_file_extractor()
     for ext in (".txt", ".md", ".py", ".json", ".yaml", ".html", ".sh"):
-        assert ext in TEXT_FILE_EXTRACTOR
-        assert isinstance(TEXT_FILE_EXTRACTOR[ext], FallbackTextReader)
+        assert ext in extractor
+        assert isinstance(extractor[ext], FallbackTextReader)
 
 
 def test_utf16le_with_bom_decodes_as_utf16(tmp_path, capsys):
