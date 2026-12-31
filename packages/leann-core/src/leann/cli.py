@@ -1857,28 +1857,32 @@ Examples:
                     parent_dir = str(file_path_obj.parent)
                     files_by_dir[parent_dir].append(str(file_path_obj))
 
-                # Load files from each parent directory
+                # Load each explicit file independently so one failure does not drop siblings
                 for parent_dir, file_list in files_by_dir.items():
                     print(
                         f"  Loading {len(file_list)} file{'s' if len(file_list) > 1 else ''} from {parent_dir}"
                     )
-                    try:
-                        file_docs = SimpleDirectoryReader(
-                            parent_dir,
-                            input_files=file_list,
-                            file_extractor=text_extractor,
-                            # exclude_hidden only affects directory scans; input_files are explicit
-                            filename_as_id=True,
-                        ).load_data()
-                        for doc in file_docs:
-                            if not doc.metadata.get("source"):
-                                doc.metadata["source"] = doc.metadata.get("file_path", "")
-                        all_documents.extend(file_docs)
+                    loaded_count = 0
+                    for file_path in file_list:
+                        try:
+                            file_docs = SimpleDirectoryReader(
+                                parent_dir,
+                                input_files=[file_path],
+                                file_extractor=text_extractor,
+                                # exclude_hidden only affects directory scans; input_files are explicit
+                                filename_as_id=True,
+                            ).load_data()
+                            for doc in file_docs:
+                                if not doc.metadata.get("source"):
+                                    doc.metadata["source"] = doc.metadata.get("file_path", "")
+                            all_documents.extend(file_docs)
+                            loaded_count += len(file_docs)
+                        except Exception as e:
+                            print(f"    ❌ Warning: Could not load file {file_path}: {e}")
+                    if loaded_count:
                         print(
-                            f"    ✅ Loaded {len(file_docs)} document{'s' if len(file_docs) > 1 else ''}"
+                            f"    ✅ Loaded {loaded_count} document{'s' if loaded_count > 1 else ''}"
                         )
-                    except Exception as e:
-                        print(f"    ❌ Warning: Could not load files from {parent_dir}: {e}")
 
             except Exception as e:
                 print(f"❌ Error processing individual files: {e}")
