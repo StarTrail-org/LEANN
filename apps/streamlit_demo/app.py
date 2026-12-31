@@ -11,9 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import streamlit as st
-from leann.api import LeannBuilder, LeannSearcher, compute_embeddings
-
-from apps.streamlit_demo.guided_pipeline import (
+from guided_pipeline import (
     EMBEDDING_MODEL,
     EVALUATION_CASES,
     INDEX_NAME,
@@ -26,7 +24,8 @@ from apps.streamlit_demo.guided_pipeline import (
     read_uploaded_file,
     source_level_metrics,
 )
-from apps.streamlit_demo.workspace_storage import (
+from leann.api import LeannBuilder, LeannSearcher, compute_embeddings
+from workspace_storage import (
     S3StorageConfig,
     S3WorkspaceStore,
     create_s3_client,
