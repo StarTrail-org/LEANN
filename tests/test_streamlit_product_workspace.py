@@ -163,6 +163,21 @@ def test_product_app_navigation_renders_every_page(monkeypatch):
         assert not app.exception, (page, [exception.message for exception in app.exception])
 
 
+def test_home_shortcut_opens_the_selected_workspace_page(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.syspath_prepend(APP_DIRECTORY)
+    app_file = Path(APP_DIRECTORY) / "product_app.py"
+    app = AppTest.from_file(str(app_file), default_timeout=30).run()
+
+    app.button(key="home_build_index").click()
+    app.run()
+
+    assert not app.exception
+    assert next(widget for widget in app.radio if widget.label == "Workspace").value == "Build"
+    assert any("Build an index" in item.value for item in app.title)
+
+
 def test_external_embedding_requires_consent_before_indexing(tmp_path, monkeypatch):
     from streamlit.testing.v1 import AppTest
 

@@ -418,24 +418,83 @@ def _select_index(indexes: list[LocalIndex], key: str) -> LocalIndex | None:
 
 
 def _render_home(index_root: Path, indexes: list[LocalIndex]) -> None:
-    st.title("LEANN local workspace")
-    st.write("Build and manage real LEANN indexes on this machine, then search or chat with them.")
-    st.warning(
-        "Local-only workspace: source paths and index files are handled by the machine running "
-        "Streamlit. Do not deploy this entry point as a shared multi-user service."
-    )
-    columns = st.columns(3)
-    columns[0].metric("Local indexes", len(indexes))
-    columns[1].metric("Storage directory", str(index_root))
-    columns[2].metric("Installed backends", len(BACKEND_REGISTRY))
     st.markdown(
-        "Use **Build** to index a local folder, uploaded files, or an existing LEANN connector. "
-        "Use **Search** for semantic, lexical, or hybrid retrieval, and **Chat** for optional "
-        "retrieval-augmented answers."
+        """
+        <section class="leann-hero">
+            <div class="leann-hero-kicker">Your private workspace</div>
+            <h1>Turn your files into knowledge you can search.</h1>
+            <p>
+                Build local indexes from your documents, find the right passages, and ask
+                questions with evidence from your own sources.
+            </p>
+        </section>
+        """,
+        unsafe_allow_html=True,
     )
+    st.write("")
+    metrics = st.columns(3)
+    metrics[0].metric("Ready indexes", len(indexes))
+    metrics[1].metric("Search backends", len(BACKEND_REGISTRY))
+    metrics[2].metric("Workspace storage", index_root.name or str(index_root))
+    metrics[2].caption(str(index_root))
+
+    st.subheader("What would you like to do?")
+    st.caption("Pick a starting point. You can change settings later.")
+    actions = st.columns(3, gap="medium")
+    with actions[0]:
+        with st.container(border=True):
+            st.markdown("### 01 · Build")
+            st.write("Index PDFs, documents, code, folders, or a connected data source.")
+            st.button(
+                "Build an index",
+                type="primary",
+                key="home_build_index",
+                use_container_width=True,
+                on_click=_navigate_to,
+                args=("Build",),
+            )
+    with actions[1]:
+        with st.container(border=True):
+            st.markdown("### 02 · Search")
+            st.write("Find relevant passages with semantic, keyword, or hybrid search.")
+            st.button(
+                "Search your files",
+                key="home_search",
+                use_container_width=True,
+                on_click=_navigate_to,
+                args=("Search",),
+            )
+    with actions[2]:
+        with st.container(border=True):
+            st.markdown("### 03 · Evaluate")
+            st.write("Calculate classification metrics from labeled prediction data.")
+            st.button(
+                "Open evaluation",
+                key="home_model_evaluation",
+                use_container_width=True,
+                on_click=_navigate_to,
+                args=("Model evaluation",),
+            )
+
+    if indexes:
+        st.subheader("Recently available indexes")
+        st.dataframe(
+            [
+                {
+                    "Name": item.name,
+                    "Backend": item.backend,
+                    "Passages": item.passage_count if item.passage_count is not None else "unknown",
+                }
+                for item in indexes[:5]
+            ],
+            hide_index=True,
+            use_container_width=True,
+        )
+    else:
+        st.info("No indexes yet. Start with **Build an index** to add your first documents.")
     st.caption(
-        "The evaluator walkthrough remains available separately with "
-        "`python -m streamlit run apps\\streamlit_demo\\app.py`."
+        "This is a local, single-user app. Do not expose it as a shared multi-user service. "
+        "The separate technical evaluator is available from the sidebar."
     )
 
 
@@ -1194,17 +1253,184 @@ def _show_results(results: list[Any]) -> None:
             st.write(result.text)
 
 
+def _render_workspace_styles() -> None:
+    st.markdown(
+        """
+        <style>
+        :root {
+            --leann-ink: #14213d;
+            --leann-muted: #63718a;
+            --leann-accent: #087f8c;
+            --leann-border: #e4eaf1;
+        }
+        [data-testid="stAppViewContainer"] {
+            background: #f5f7fb;
+        }
+        [data-testid="stHeader"] {
+            background: transparent;
+        }
+        .block-container {
+            max-width: 1440px;
+            padding-top: 4rem;
+            padding-bottom: 3rem;
+        }
+        [data-testid="stSidebar"] {
+            background: linear-gradient(180deg, #111d35 0%, #172943 100%);
+            border-right: 1px solid #253853;
+        }
+        [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
+        [data-testid="stSidebar"] [data-testid="stCaptionContainer"] {
+            color: #bdc9d9;
+        }
+        [data-testid="stSidebar"] h2,
+        [data-testid="stSidebar"] label {
+            color: #f5f8fc;
+        }
+        [data-testid="stSidebar"] input[type="radio"] {
+            accent-color: #5de0c2;
+        }
+        [data-testid="stSidebar"] [data-testid="stTextInput"] input {
+            background: #1b2c47;
+            color: #f5f8fc;
+            border-color: #3a4e6a;
+        }
+        [data-testid="stMetric"] {
+            padding: 1rem 1.1rem;
+            background: #ffffff;
+            border: 1px solid var(--leann-border);
+            border-radius: 14px;
+            box-shadow: 0 3px 12px rgba(20, 33, 61, 0.035);
+        }
+        [data-testid="stMetricLabel"] {
+            color: var(--leann-muted);
+        }
+        [data-testid="stMetricValue"] {
+            color: var(--leann-ink);
+        }
+        [data-testid="stVerticalBlockBorderWrapper"] {
+            border-color: var(--leann-border);
+            border-radius: 14px;
+            background: #ffffff;
+        }
+        .stButton > button {
+            min-height: 2.7rem;
+            border-radius: 9px;
+            font-weight: 600;
+            transition: transform 120ms ease, box-shadow 120ms ease;
+        }
+        .stButton > button:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 5px 14px rgba(20, 33, 61, 0.1);
+            border-color: #9aabbf;
+        }
+        .stButton > button[kind="primary"] {
+            background: #087f8c;
+            border-color: #087f8c;
+        }
+        .leann-brand {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            padding: 0.45rem 0 1rem;
+        }
+        .leann-mark {
+            display: grid;
+            width: 2.65rem;
+            height: 2.65rem;
+            place-items: center;
+            border: 1px solid rgba(255, 255, 255, 0.22);
+            border-radius: 11px;
+            background: linear-gradient(145deg, #1ab5a0, #087f8c);
+            color: #fff;
+            font-size: 1.25rem;
+            font-weight: 800;
+        }
+        .leann-brand-name {
+            color: #fff;
+            font-size: 1.1rem;
+            font-weight: 750;
+            letter-spacing: 0.11em;
+        }
+        .leann-brand-caption {
+            color: #aab9cc;
+            font-size: 0.62rem;
+            letter-spacing: 0.12em;
+        }
+        .leann-hero {
+            position: relative;
+            overflow: hidden;
+            padding: 2.3rem 2.5rem;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 20px;
+            background:
+                radial-gradient(ellipse at 90% 0%, rgba(81, 214, 184, 0.26), transparent 35%),
+                linear-gradient(120deg, #13213a 0%, #17475b 58%, #087f8c 100%);
+            box-shadow: 0 14px 34px rgba(20, 33, 61, 0.14);
+            color: #fff;
+        }
+        .leann-hero-kicker {
+            color: #a8eee0;
+            font-size: 0.72rem;
+            font-weight: 700;
+            letter-spacing: 0.15em;
+            text-transform: uppercase;
+        }
+        .leann-hero h1 {
+            max-width: 740px;
+            margin: 0.8rem 0 0.55rem;
+            color: #fff;
+            font-size: clamp(2rem, 4vw, 3rem);
+            letter-spacing: -0.045em;
+            line-height: 1.08;
+        }
+        .leann-hero p {
+            max-width: 700px;
+            margin: 0;
+            color: #d4e4eb;
+            font-size: 1.03rem;
+            line-height: 1.65;
+        }
+        @media (max-width: 700px) {
+            .block-container {
+                padding: 3.2rem 1rem 2rem;
+            }
+            .leann-hero {
+                padding: 1.6rem;
+                border-radius: 15px;
+            }
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _navigate_to(page: str) -> None:
+    st.session_state["product_page"] = page
+
+
 def main() -> None:
+    _render_workspace_styles()
     with st.sidebar:
-        st.markdown("## LEANN")
-        st.caption("Local single-user workspace")
+        st.markdown(
+            """
+            <div class="leann-brand">
+                <div class="leann-mark">L</div>
+                <div>
+                    <div class="leann-brand-name">LEANN</div>
+                    <div class="leann-brand-caption">LOCAL KNOWLEDGE WORKSPACE</div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
         page = st.radio("Workspace", PRODUCT_PAGES, key="product_page")
         try:
             index_root = _index_root()
         except ValueError as exc:
             st.error(str(exc))
             return
-        st.caption("Data is processed on the machine running this app.")
+        st.caption("Your sources and indexes stay on this machine.")
 
     try:
         indexes, errors = discover_indexes(index_root)
