@@ -1264,7 +1264,76 @@ def _render_workspace_styles() -> None:
             --leann-border: #e4eaf1;
         }
         [data-testid="stAppViewContainer"] {
+            color-scheme: light;
             background: #f5f7fb;
+            color: var(--leann-ink);
+            --text-color: #14213d;
+            --background-color: #f5f7fb;
+            --secondary-background-color: #ffffff;
+            --primary-color: #087f8c;
+        }
+        [data-testid="stMain"] {
+            color-scheme: light;
+            color: var(--leann-ink);
+            --text-color: #14213d;
+            --background-color: #f5f7fb;
+            --secondary-background-color: #ffffff;
+            --primary-color: #087f8c;
+        }
+        [data-testid="stMain"] [data-testid="stMarkdownContainer"],
+        [data-testid="stMain"] [data-testid="stWidgetLabel"] p,
+        [data-testid="stMain"] [data-testid="stRadio"] label,
+        [data-testid="stMain"] [data-testid="stRadio"] label p {
+            color: var(--leann-ink);
+        }
+        [data-testid="stMain"] [data-testid="stCaptionContainer"],
+        [data-testid="stMain"] [data-testid="stCaptionContainer"] p {
+            color: var(--leann-muted);
+        }
+        [data-testid="stMain"] input:not([type="checkbox"]):not([type="radio"]),
+        [data-testid="stMain"] textarea,
+        [data-testid="stMain"] [data-baseweb="select"] > div {
+            color: var(--leann-ink);
+            background: #ffffff;
+            border-color: var(--leann-border);
+        }
+        [data-testid="stMain"] input::placeholder,
+        [data-testid="stMain"] textarea::placeholder {
+            color: #8995a8 !important;
+            opacity: 1 !important;
+        }
+        [data-testid="stMain"] [data-testid="stFileUploaderDropzone"] {
+            color: var(--leann-ink);
+            background: #ffffff;
+            border-color: #cbd5e1;
+        }
+        [data-testid="stMain"] [data-testid="stFileUploaderDropzone"] p,
+        [data-testid="stMain"] [data-testid="stFileUploaderDropzone"] span {
+            color: var(--leann-muted) !important;
+        }
+        [data-testid="stMain"] [data-testid="stFileUploaderDropzone"] button {
+            color: var(--leann-ink) !important;
+            background: #ffffff !important;
+            border-color: var(--leann-border) !important;
+        }
+        [data-testid="stMain"] [data-testid="stExpander"] {
+            background: #ffffff;
+            border-color: var(--leann-border);
+        }
+        [data-testid="stMain"] [data-testid="stExpander"] details > summary,
+        [data-testid="stMain"] [data-testid="stExpander"] details > summary p {
+            color: var(--leann-ink);
+            background: #ffffff;
+        }
+        [data-testid="stMain"] .stButton > button:not([kind="primary"]) {
+            color: var(--leann-ink);
+            background: #ffffff;
+            border-color: var(--leann-border);
+        }
+        [data-testid="stMain"] .stButton > button[kind="primary"] {
+            color: #ffffff;
+            background: #087f8c;
+            border-color: #087f8c;
         }
         [data-testid="stHeader"] {
             background: transparent;
@@ -1275,8 +1344,13 @@ def _render_workspace_styles() -> None:
             padding-bottom: 3rem;
         }
         [data-testid="stSidebar"] {
+            color-scheme: dark;
             background: linear-gradient(180deg, #111d35 0%, #172943 100%);
             border-right: 1px solid #253853;
+            --text-color: #f5f8fc;
+            --background-color: #111d35;
+            --secondary-background-color: #1b2c47;
+            --primary-color: #5de0c2;
         }
         [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
         [data-testid="stSidebar"] [data-testid="stCaptionContainer"] {
