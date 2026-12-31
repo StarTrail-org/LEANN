@@ -1968,8 +1968,11 @@ class LeannSearcher:
     def _bm25_search(self, query: str, top_k: int = 5) -> list[SearchResult]:
         """Perform BM25 search on raw passages"""
         if self.bm25_scorer is None:
-            self._init_bm25()
-            logger.info("  BM25 scorer initialized")
+            # Keep the non-picklable lock out of vector-only searchers.
+            init_lock = vars(self).setdefault("_bm25_init_lock", threading.Lock())
+            with init_lock:
+                if self.bm25_scorer is None:
+                    self._init_bm25()
         scorer = self.bm25_scorer
         if scorer is None:
             raise RuntimeError("BM25 scorer failed to initialize")
