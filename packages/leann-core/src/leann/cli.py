@@ -18,7 +18,14 @@ from llama_index.core import SimpleDirectoryReader
 from llama_index.core.node_parser import SentenceSplitter
 from tqdm import tqdm
 
-from .api import Fts5BM25Index, LeannBuilder, LeannChat, LeannSearcher
+from .api import (
+    PASSAGE_ID_SCHEME_CONTENT_HASH,
+    PASSAGE_ID_SCHEME_SEQUENTIAL,
+    Fts5BM25Index,
+    LeannBuilder,
+    LeannChat,
+    LeannSearcher,
+)
 from .chat import ChatError
 from .embedding_server_manager import EmbeddingServerManager
 from .index_offsets import load_offset_map
@@ -2451,8 +2458,9 @@ Examples:
         new_chunks = self._chunks_for_paths(all_texts, new_paths)
         if not new_chunks:
             return False
-        self._assign_chunk_ids(new_chunks)
         builder = self._make_incremental_builder(args)
+        if builder.passage_id_scheme == PASSAGE_ID_SCHEME_SEQUENTIAL:
+            self._assign_chunk_ids(new_chunks)
         for chunk in new_chunks:
             builder.add_text(chunk["text"], metadata=chunk["metadata"])
         print(
@@ -2544,15 +2552,33 @@ Examples:
         for p in changed_paths:
             path_set.update(self._path_lookup_keys(p, sync_roots))
         new_chunks = self._chunks_for_paths(all_texts, path_set)
-        # Use unique IDs: passages can have mixed path formats so we may miss some ids_to_remove
-        self._assign_unique_chunk_ids(new_chunks)
 
         if not ids_to_remove and not new_chunks:
             return False
 
         builder = self._make_incremental_builder(args)
+        if builder.passage_id_scheme == PASSAGE_ID_SCHEME_SEQUENTIAL:
+            # Mixed path formats can leave old IDs out of ids_to_remove.
+            self._assign_unique_chunk_ids(new_chunks)
         for chunk in new_chunks:
             builder.add_text(chunk["text"], metadata=chunk["metadata"])
+
+        # update_index applies requested removals even when it rejects duplicate IDs.
+        # Check replacements first, allowing a moved file to reclaim its old IDs.
+        if (
+            ids_to_remove
+            and live_ids is not None
+            and builder.passage_id_scheme == PASSAGE_ID_SCHEME_CONTENT_HASH
+        ):
+            live_ids.difference_update(ids_to_remove)
+            for chunk in builder.chunks:
+                if not chunk["text"].strip():
+                    continue
+                if chunk["id"] in live_ids:
+                    raise ValueError(
+                        f"Duplicate passage ID {chunk['id']!r}. Remove duplicate text before updating."
+                    )
+                live_ids.add(chunk["id"])
 
         parts = []
         if ids_to_remove:
