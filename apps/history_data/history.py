@@ -7,6 +7,14 @@ from urllib.parse import urlparse
 from llama_index.core import Document
 from llama_index.core.readers.base import BaseReader
 
+# Optional import: older PyPI builds may not include open_browser_history_snapshot
+try:
+    from leann.readers import open_browser_history_snapshot
+except ImportError:
+
+    def open_browser_history_snapshot(history_db: str | Path) -> sqlite3.Connection:
+        return sqlite3.connect(history_db)
+
 
 class ChromeHistoryReader(BaseReader):
     """
@@ -49,7 +57,7 @@ class ChromeHistoryReader(BaseReader):
         try:
             # Connect to the Chrome history database
             print(f"Connecting to database: {history_db_path}")
-            conn = sqlite3.connect(history_db_path)
+            conn = open_browser_history_snapshot(history_db_path)
             cursor = conn.cursor()
 
             # Query to get browsing history with metadata (removed created_time column)
@@ -166,7 +174,7 @@ class ChromeHistoryReader(BaseReader):
             return
 
         try:
-            conn = sqlite3.connect(history_db_path)
+            conn = open_browser_history_snapshot(history_db_path)
             cursor = conn.cursor()
 
             query = """
