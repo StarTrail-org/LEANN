@@ -247,6 +247,20 @@ chat = LeannChat(INDEX_PATH, llm_config={"type": "hf", "model": "Qwen/Qwen3-0.6B
 response = chat.ask("How much storage does LEANN save?", top_k=1)
 ```
 
+### Local workspace UI
+
+Run the single-user workspace locally to build and manage real indexes from
+folders, uploads, or existing source integrations:
+
+```powershell
+python -m pip install -r apps/streamlit_demo/requirements.txt
+python -m streamlit run apps/streamlit_demo/product_app.py
+```
+
+This interface is intended for a trusted local machine, not a shared hosted
+service. Its build, provider, connector, and data-handling details are in the
+[LEANN Streamlit guide](apps/streamlit_demo/README.md).
+
 ### Guided evaluator lab
 
 For a step-by-step view of parsing, chunking, embeddings, HNSW indexing,

@@ -1,4 +1,37 @@
-# LEANN Evaluator Lab
+# LEANN Local Workspace and Evaluator Lab
+
+## Local workspace
+
+`product_app.py` is the local, single-user interface for creating and managing
+real LEANN indexes. It supports local folders and uploads, semantic/lexical/
+hybrid search, retrieval with optional answer generation, and the existing
+document, code, browser, mail, chat-export, and MCP/web connectors.
+
+Run it from the repository root:
+
+```powershell
+python -m pip install -r apps/streamlit_demo/requirements.txt
+python -m streamlit run apps/streamlit_demo/product_app.py
+```
+
+The workspace writes indexes to `.leann/indexes` by default; change the local
+directory in the sidebar to use another location. Supported file types include
+PDF, Markdown, text, and common programming/configuration formats. Folder scans
+skip hidden and generated directories. Integration availability depends on the
+platform, credentials, and optional connector packages; unavailable integrations
+show an error in the app.
+
+This entry point is for a trusted local machine, not a shared or hosted
+multi-user service. Files and indexes remain local when using local embedding
+and generation options. Selecting an external embedding provider can send
+source text for embedding; selecting an external answer provider sends the
+question and retrieved passages after explicit consent. The workspace asks for
+consent before using an external embedding provider.
+
+The **Evaluator walkthrough** page links to the separate technical evaluator
+app below.
+
+## Evaluator Lab
 
 The Streamlit app is a guided, interactive explanation of LEANN's text-retrieval
 pipeline. It is designed for a technical evaluation: build an index, inspect
