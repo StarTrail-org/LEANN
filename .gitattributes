@@ -1,10 +1,9 @@
-# docs/CHANGELOG.md is append-only: every pull request adds its entry at the
-# bottom, so any two concurrent pull requests collide there even when their
-# code does not overlap. Merging a batch makes this quadratic -- each merge
-# re-conflicts every pull request still open.
+# docs/CHANGELOG.md is assembled at release time from the one-file-per-pull-request
+# fragments in docs/changelog.d/, so pull requests no longer touch it and there is
+# nothing here to resolve. See docs/changelog.d/README.md.
 #
-# `union` is a built-in git merge driver that keeps the lines from both sides
-# instead of writing conflict markers, which is the correct resolution for an
-# append-only log. Ordering within the merged region follows the two sides, so
-# check the result when entry order matters.
-docs/CHANGELOG.md merge=union
+# A `merge=union` driver on docs/CHANGELOG.md was tried first (#504) and removed:
+# GitHub does not apply .gitattributes merge drivers to its server-side merge, so
+# pull requests still showed as conflicting; and where the driver did apply it
+# concatenated in branch order rather than date order, which put newer entries
+# above older ones in nine of the ten branches it was measured on.

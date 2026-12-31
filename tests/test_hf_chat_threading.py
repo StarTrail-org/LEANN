@@ -1,4 +1,4 @@
-"""HFChat must be constructible outside the main thread."""
+"""HFChat must be constructible outside the main thread and on platforms without SIGALRM."""
 
 import signal
 import sys
@@ -41,3 +41,13 @@ def test_hf_chat_keeps_load_timeout_in_main_thread(fake_hf, monkeypatch):
 
     assert alarms == [60, 0]
     assert signal.getsignal(signal.SIGALRM) == previous
+
+
+def test_hf_chat_loads_without_sigalrm(fake_hf, monkeypatch):
+    """Windows has neither signal.SIGALRM nor signal.alarm."""
+    monkeypatch.delattr(signal, "SIGALRM", raising=False)
+    monkeypatch.delattr(signal, "alarm", raising=False)
+
+    llm = chat.HFChat("some/model")
+
+    assert llm.model is fake_hf.AutoModelForCausalLM.from_pretrained.return_value

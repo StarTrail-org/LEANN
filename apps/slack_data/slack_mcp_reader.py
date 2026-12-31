@@ -291,41 +291,24 @@ class SlackMCPReader:
 
         messages = []
         try:
-            # Split by lines and process each line as a CSV row
-            lines = csv_text.strip().split("\n")
-            if not lines:
-                return messages
-
-            # Skip header line if it exists
-            start_idx = 0
-            if lines[0].startswith("MsgID,UserID,UserName"):
-                start_idx = 1
-
-            for line in lines[start_idx:]:
-                if not line.strip():
-                    continue
-
-                # Parse CSV line
-                reader = csv.reader(io.StringIO(line))
-                try:
-                    row = next(reader)
-                    if len(row) >= 7:  # Ensure we have enough columns
-                        message = {
-                            "ts": row[0],
-                            "user": row[1],
-                            "username": row[2],
-                            "real_name": row[3],
-                            "channel": row[4],
-                            "thread_ts": row[5],
-                            "text": row[6],
-                            "time": row[7] if len(row) > 7 else "",
-                            "reactions": row[8] if len(row) > 8 else "",
-                            "cursor": row[9] if len(row) > 9 else "",
-                        }
-                        messages.append(message)
-                except Exception as e:
-                    logger.warning(f"Failed to parse CSV line: {line[:100]}... Error: {e}")
-                    continue
+            # A message with line breaks is one quoted field, so the reader needs the whole text.
+            for row in csv.reader(io.StringIO(csv_text.strip(), newline="")):
+                if row[:3] == ["MsgID", "UserID", "UserName"]:
+                    continue  # Header
+                if len(row) >= 7:  # Ensure we have enough columns
+                    message = {
+                        "ts": row[0],
+                        "user": row[1],
+                        "username": row[2],
+                        "real_name": row[3],
+                        "channel": row[4],
+                        "thread_ts": row[5],
+                        "text": row[6],
+                        "time": row[7] if len(row) > 7 else "",
+                        "reactions": row[8] if len(row) > 8 else "",
+                        "cursor": row[9] if len(row) > 9 else "",
+                    }
+                    messages.append(message)
 
         except Exception as e:
             logger.warning(f"Failed to parse CSV messages: {e}")

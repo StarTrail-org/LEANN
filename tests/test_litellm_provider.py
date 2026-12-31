@@ -227,13 +227,13 @@ class TestLiteLLMChat:
         assert "thinking_budget" not in call_kwargs
 
     def test_ask_handles_error(self):
-        from leann.chat import LiteLLMChat
+        from leann.chat import ChatError, LiteLLMChat
 
-        with patch("litellm.completion", side_effect=Exception("API error")):
-            result = LiteLLMChat(model="gpt-4o").ask("Hello")
-
-        assert "Error" in result
-        assert "LiteLLM" in result
+        with (
+            patch("litellm.completion", side_effect=Exception("API error")),
+            pytest.raises(ChatError, match="LiteLLM"),
+        ):
+            LiteLLMChat(model="gpt-4o").ask("Hello")
 
 
 class TestGetLLMFactory:

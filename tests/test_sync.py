@@ -199,3 +199,47 @@ class TestFileSynchronizer(unittest.TestCase):
             fs2 = FileSynchronizer(root_dir=str(docs), snapshot_path=snapshot)
             added, removed, modified = fs2.detect_changes()
             assert not added and not removed and not modified
+
+    def test_load_snapshot_handles_corrupt_pickle_protocol_and_empty_tree(self):
+        import pickle
+
+        from leann.sync import MerkleTree
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            docs = Path(temp_dir)
+            sample = docs / "a.txt"
+            sample.write_text("hello", encoding="utf-8")
+
+            # Unsupported pickle protocol raises ValueError inside pickle.load
+            bad_proto = docs / "bad_proto.pickle"
+            bad_proto.write_bytes(b"\x80\xff.")
+            fs_bad_proto = FileSynchronizer(root_dir=str(docs), snapshot_path=str(bad_proto))
+            assert fs_bad_proto.tree is None
+            added, removed, modified = fs_bad_proto.detect_changes()
+            assert added == [str(sample.resolve())]
+            assert not removed and not modified
+
+            # A pickled MerkleTree with root=None must be rejected instead of crashing detect_changes
+            empty_tree_path = docs / "empty_tree.pickle"
+            with open(empty_tree_path, "wb") as f:
+                pickle.dump(MerkleTree(), f)
+            fs_empty_tree = FileSynchronizer(root_dir=str(docs), snapshot_path=str(empty_tree_path))
+            assert fs_empty_tree.tree is None
+            added, removed, modified = fs_empty_tree.detect_changes()
+            assert added == [str(sample.resolve())]
+            assert not removed and not modified
+
+    def test_explicit_empty_include_extensions_is_respected(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            docs = Path(temp_dir)
+            (docs / "a.txt").write_text("hello", encoding="utf-8")
+            (docs / "b.py").write_text("print(1)", encoding="utf-8")
+
+            fs = FileSynchronizer(
+                root_dir=str(docs),
+                include_extensions=[],
+                auto_load=False,
+            )
+            assert fs.include_extensions == []
+            assert fs.tracked_paths() == []
+            assert fs.generate_file_hashes() == {}

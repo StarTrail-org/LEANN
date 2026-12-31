@@ -39,7 +39,19 @@ def _sent_params(mock_openai_cls, model, **kwargs):
     return create.call_args.kwargs
 
 
-@pytest.mark.parametrize("model", ["gpt-5", "gpt-5-mini", "gpt-5.4", "openai/gpt-5.5"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-5.4",
+        "openai/gpt-5.5",
+        "gpt-6-luna",
+        "gpt-6.1-terra",
+        "gpt-6.2-sol",
+        "openai/gpt-6.1-sol",
+    ],
+)
 @patch("openai.OpenAI")
 def test_gpt5_uses_max_completion_tokens_and_default_temperature(mock_openai_cls, model):
     params = _sent_params(mock_openai_cls, model, max_tokens=256)
@@ -56,3 +68,56 @@ def test_non_reasoning_model_keeps_max_tokens(mock_openai_cls):
     assert params["max_tokens"] == 256
     assert "max_completion_tokens" not in params
     assert params["temperature"] == 0.7
+
+
+@pytest.mark.parametrize(
+    "model", ["gpt-5", "gpt-5-mini", "openai/gpt-5.5", "gpt-6-luna", "o3-mini"]
+)
+@patch("openai.OpenAI")
+def test_reasoning_model_gets_no_default_completion_limit(mock_openai_cls, model):
+    # max_completion_tokens also counts reasoning tokens (#542)
+    params = _sent_params(mock_openai_cls, model)
+
+    assert "max_completion_tokens" not in params
+    assert "max_tokens" not in params
+
+
+@pytest.mark.parametrize(
+    ("model", "limit_param"),
+    [("gpt-5-chat-latest", "max_completion_tokens"), ("gpt-4o", "max_tokens")],
+)
+@patch("openai.OpenAI")
+def test_non_reasoning_model_keeps_default_limit(mock_openai_cls, model, limit_param):
+    params = _sent_params(mock_openai_cls, model)
+
+    assert params[limit_param] == 1000
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-5.4",
+        "openai/gpt-5.5",
+        "gpt-6-luna",
+        "gpt-6.1-terra",
+        "gpt-6.2-sol",
+        "openai/gpt-6.1-sol",
+    ],
+)
+@patch("openai.OpenAI")
+def test_gpt5_thinking_budget_sets_reasoning_effort(mock_openai_cls, model):
+    params = _sent_params(mock_openai_cls, model, thinking_budget="high")
+
+    assert params["reasoning_effort"] == "high"
+    assert "thinking_budget" not in params
+
+
+@pytest.mark.parametrize("model", ["gpt-5-chat-latest", "gpt-5.2-chat-latest", "gpt-4o"])
+@patch("openai.OpenAI")
+def test_non_reasoning_model_ignores_thinking_budget(mock_openai_cls, model):
+    params = _sent_params(mock_openai_cls, model, thinking_budget="high")
+
+    assert "reasoning_effort" not in params
+    assert "thinking_budget" not in params

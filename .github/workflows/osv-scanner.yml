@@ -1,0 +1,30 @@
+name: OSV Scanner
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - uv.lock
+      - .github/workflows/osv-scanner.yml
+  pull_request:
+    paths:
+      - uv.lock
+      - .github/workflows/osv-scanner.yml
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan-uv-lock:
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@v2.8.0
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    with:
+      scan-args: "--lockfile=uv.lock"
+      upload-sarif: false
+      fail-on-vuln: false

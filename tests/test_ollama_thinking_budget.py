@@ -1,5 +1,5 @@
 """
-Tests for how OllamaChat sends the thinking budget to Ollama.
+Tests for how OllamaChat sends the thinking budget and token limit to Ollama.
 
 These tests run without LEANN's compiled backends and without an Ollama server.
 """
@@ -60,3 +60,15 @@ def test_think_is_not_sent_to_models_without_thinking(model):
 
 def test_think_is_not_sent_without_a_budget():
     assert "think" not in _sent_payload("gpt-oss:20b")
+
+
+def test_max_tokens_is_sent_as_num_predict():
+    payload = _sent_payload("llama3:8b", max_tokens=64, temperature=0.2)
+
+    assert payload["options"] == {"num_predict": 64, "temperature": 0.2}
+
+
+def test_explicit_num_predict_wins_over_max_tokens():
+    payload = _sent_payload("llama3:8b", max_tokens=64, num_predict=8)
+
+    assert payload["options"] == {"num_predict": 8}

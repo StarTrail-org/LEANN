@@ -391,6 +391,10 @@ def write_original_format(
     write_numpy_vector(f_out, cum_nneighbor_per_level_np, "i")
     write_numpy_vector(f_out, levels_np, "i")
 
+    # Write compact format flag, as FAISS does. Without it, FAISS takes the next byte for the flag
+    # if that byte is 0x00: the low byte of len(offsets_np), whenever ntotal + 1 is a multiple of 256.
+    f_out.write(struct.pack("<?", False))  # storage_is_compact = False
+
     write_numpy_vector(f_out, offsets_np, "Q")
     write_numpy_vector(f_out, neighbors_np, "i")
 

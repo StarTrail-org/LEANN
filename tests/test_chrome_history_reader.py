@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import shutil
 import sqlite3
 import sys
 import types
@@ -73,7 +74,7 @@ def test_chrome_history_reader_includes_rows_still_in_wal(tmp_path, monkeypatch)
     isolated_copy = tmp_path / "main-database-only"
     legacy_temp_path = "/tmp/leann_history_index_copy"
     real_connect = sqlite3.connect
-    real_copy2 = readers.shutil.copy2
+    real_copy2 = shutil.copy2
     real_exists = os.path.exists
 
     def redirected_connect(database, *args, **kwargs):
@@ -90,7 +91,7 @@ def test_chrome_history_reader_includes_rows_still_in_wal(tmp_path, monkeypatch)
         return real_exists(path)
 
     monkeypatch.setattr(readers.sqlite3, "connect", redirected_connect)
-    monkeypatch.setattr(readers.shutil, "copy2", redirected_copy)
+    monkeypatch.setattr(shutil, "copy2", redirected_copy)
     monkeypatch.setattr(readers.os.path, "exists", redirected_exists)
 
     documents = ChromeHistoryReader().load_data(str(profile_dir))

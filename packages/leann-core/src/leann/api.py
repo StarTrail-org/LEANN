@@ -8,7 +8,9 @@ import logging
 import os
 import pickle
 import re
+import threading
 import time
+import unicodedata
 import warnings
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -79,8 +81,33 @@ def _load_embeddings_pickle(path: str) -> tuple[Any, np.ndarray]:
 PASSAGE_ID_SCHEME_SEQUENTIAL = "sequential"
 PASSAGE_ID_SCHEME_CONTENT_HASH = "content-hash"
 
+# Hybrid search fuses the best _HYBRID_POOL passages of each list: never fewer than top_k, and
+# never more than the search's complexity (the candidate list the vector search keeps) or the
+# number of passages. 50 fits under the default complexity of 64.
+_HYBRID_POOL = 50
+
 _CJK_CHARACTERS = "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af"
 _CJK_RUN = re.compile(f"[{_CJK_CHARACTERS}]+")
+# Letters and marks of Thai, Lao, Burmese and Khmer, which put no spaces between words.
+_UNSPACED_CHARACTERS = (
+    "\u0e01-\u0e3a\u0e40-\u0e4e\u0e81-\u0ece\u1000-\u103f\u1050-\u108f\u1780-\u17d3"
+)
+_UNSPACED_RUN = re.compile(f"[{_UNSPACED_CHARACTERS}]+")
+# Characters that do not change which word is meant: Hebrew points, Arabic vowel signs and
+# tatweel, the zero-width joiner, variation selectors, and zero-width spaces in unspaced text.
+_FTS5_IGNORED = re.compile(
+    "[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7"
+    "\u0610-\u061a\u0640\u064b-\u0652\u0656-\u065f\u0670"
+    "\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed"
+    "\u200d\ufe00-\ufe0f]"
+    f"|(?<=[{_UNSPACED_CHARACTERS}])\u200b+(?=[{_UNSPACED_CHARACTERS}])"
+)
+
+# How passages were written to an FTS5 index, stored in its PRAGMA user_version. A search has
+# to read an index the way it was written, so older indexes keep their format until a rebuild.
+_FTS5_FORMAT_PLAIN = 0
+_FTS5_FORMAT_CJK = 1  # CJK n-grams
+_FTS5_FORMAT_MARKS = 2  # also whole words with combining marks, and n-grams for unspaced scripts
 
 
 def _fts5_cjk_ngrams(match: re.Match[str]) -> str:
@@ -93,18 +120,100 @@ def _fts5_cjk_ngrams(match: re.Match[str]) -> str:
 
 def _fts5_cjk_query(query: str) -> str:
     """Build a safe FTS5 query that requires every CJK bigram in each term."""
+    # Compose accents before splitting so a combining mark cannot break a word in two.
+    query = unicodedata.normalize("NFC", query)
     # Unicode \w includes CJK, so exclude it from the non-CJK alternative.
     tokens = re.findall(rf"[{_CJK_CHARACTERS}]+|[^\W{_CJK_CHARACTERS}]+", query.lower())
-    terms = []
-    for token in tokens:
-        if _CJK_RUN.fullmatch(token):
-            ngrams = (
-                [token] if len(token) == 1 else [token[i : i + 2] for i in range(len(token) - 1)]
-            )
-            terms.append("(" + " AND ".join(f'"{ngram}"' for ngram in ngrams) + ")")
+    return " OR ".join(_fts5_term(token) for token in tokens)
+
+
+def _fts5_term(token: str) -> str:
+    """Quote a query token, requiring every bigram of a CJK one."""
+    if not _CJK_RUN.fullmatch(token):
+        return f'"{token}"'
+    ngrams = [token] if len(token) == 1 else [token[i : i + 2] for i in range(len(token) - 1)]
+    return "(" + " AND ".join(f'"{ngram}"' for ngram in ngrams) + ")"
+
+
+def _is_combining_mark(char: str) -> bool:
+    return unicodedata.category(char) in ("Mn", "Mc")
+
+
+def _fts5_normalize(text: str) -> str:
+    return _FTS5_IGNORED.sub("", unicodedata.normalize("NFC", text))
+
+
+def _split_letters(text: str) -> list[str]:
+    """Split text into letters, each with the marks that follow it."""
+    letters: list[str] = []
+    for char in text:
+        if letters and _is_combining_mark(char):
+            letters[-1] += char
         else:
-            terms.append(f'"{token}"')
+            letters.append(char)
+    return letters
+
+
+def _fts5_unspaced_ngrams(match: re.Match[str]) -> str:
+    """Expand a run of unspaced text into tokens of one and two letters."""
+    letters = _split_letters(match.group())
+    return f" {' '.join(letters + _letter_pairs(letters))} "
+
+
+def _letter_pairs(letters: list[str]) -> list[str]:
+    return [first + second for first, second in zip(letters, letters[1:])]
+
+
+def _fts5_passage(text: str, text_format: int) -> str:
+    """Prepare a passage for an FTS5 index of the given format."""
+    if text_format >= _FTS5_FORMAT_MARKS:
+        text = _UNSPACED_RUN.sub(_fts5_unspaced_ngrams, _fts5_normalize(text))
+    if text_format >= _FTS5_FORMAT_CJK:
+        text = _CJK_RUN.sub(_fts5_cjk_ngrams, text)
+    return text
+
+
+def _fts5_query(query: str, text_format: int) -> str:
+    """Build a safe FTS5 query for an index of the given format."""
+    if text_format == _FTS5_FORMAT_PLAIN:
+        return " OR ".join(re.sub(r"[^\w\s]", "", query).lower().split())
+    if text_format == _FTS5_FORMAT_CJK:
+        return _fts5_cjk_query(query)
+    # \w does not match combining marks, so blank out everything else here and split on spaces.
+    query = "".join(
+        char if char.isalnum() or char == "_" or _is_combining_mark(char) else " "
+        for char in _fts5_normalize(query).lower()
+    )
+    terms = []
+    ngram_scripts = _CJK_CHARACTERS + _UNSPACED_CHARACTERS
+    for token in re.findall(
+        rf"[{_CJK_CHARACTERS}]+|[{_UNSPACED_CHARACTERS}]+|[^\s{ngram_scripts}]+", query
+    ):
+        if _UNSPACED_RUN.fullmatch(token):
+            # A run can be a whole sentence, so match any of its pairs and let BM25 rank them.
+            letters = _split_letters(token)
+            terms.extend(f'"{pair}"' for pair in _letter_pairs(letters) or letters)
+        else:
+            terms.append(_fts5_term(token))
     return " OR ".join(terms)
+
+
+def _vector_scores_are_distances(backend_name: str, distance_metric: str | None) -> bool:
+    """Whether a backend's returned 'distances' are lower-is-better.
+
+    faiss (HNSW/IVF) returns raw inner product for the inner-product
+    metrics ("mips"/"cosine") — higher is better — but L2 distance for
+    "l2", which IVF uses when the index records no metric. DiskANN returns
+    inner product for "mips" but L2 distance between the normalized
+    vectors for "cosine". flashlib* backends always return kneighbors L2
+    distance regardless of the configured metric.
+    """
+    metric = (distance_metric or ("l2" if backend_name == "ivf" else "mips")).lower()
+    return (
+        metric == "l2"
+        or (backend_name == "diskann" and metric == "cosine")
+        or backend_name.startswith("flashlib")
+    )
 
 
 def get_registered_backends() -> list[str]:
@@ -382,24 +491,46 @@ class Fts5BM25Index(BM25Index):
 
     # SQLite's FTS5 bm25() returns lower-is-better. We negate so the rest of
     # LeannSearcher (and the hybrid fusion math) can keep higher-is-better.
+    # The categories add combining marks (Mn, Mc) to the default token characters.
     _SCHEMA = (
         "CREATE VIRTUAL TABLE bm25_passages USING fts5("
-        "id UNINDEXED, text, tokenize='unicode61 remove_diacritics 2'"
+        "id UNINDEXED, text, "
+        "tokenize=\"unicode61 remove_diacritics 2 categories 'L* N* Co Mn Mc'\""
         ")"
     )
 
     def __init__(self, db_path: str, cjk_ngrams: Optional[bool] = None):
         self._db_path = db_path
         self._conn: Optional[Any] = None
-        self._cjk_ngrams = cjk_ngrams
+        self._new_format = _FTS5_FORMAT_PLAIN if cjk_ngrams is False else _FTS5_FORMAT_MARKS
+        self._text_format = self._new_format
+        # Serializes every access to the shared connection (search,
+        # update, close). Required because check_same_thread=False only
+        # lifts the thread-affinity guard — concurrent cursors on one
+        # connection still need ordering, and on SQLite builds without
+        # serialized mode (THREADSAFE=0/2) the lock is the only protection.
+        self._lock = threading.Lock()
 
     def _connect(self):
         import sqlite3
 
         if self._conn is None:
-            self._conn = sqlite3.connect(self._db_path)
-            if self._cjk_ngrams is None:
-                self._cjk_ngrams = bool(self._conn.execute("PRAGMA user_version").fetchone()[0])
+            # The connection is shared across threads (concurrent
+            # LeannSearcher.search calls), so it must not be bound to the
+            # creating thread. Safety does NOT come from search() being
+            # read-only — update() writes on this same connection. The
+            # lock is what makes this safe, not the SQLite build:
+            # serialized mode (THREADSAFE=1) would permit unsynchronized
+            # access, but multi-thread mode (THREADSAFE=2) requires
+            # exactly what the lock already guarantees — that no two
+            # threads touch the connection or its statements at the same
+            # time — and a THREADSAFE=0 build is unsafe in more than one
+            # thread regardless. Do not rely on sqlite3.threadsafety to
+            # detect this — on Python < 3.11 it is hardcoded and says
+            # nothing about the underlying SQLite; check
+            # `PRAGMA compile_options` instead.
+            self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
+            self._text_format = self._conn.execute("PRAGMA user_version").fetchone()[0]
         return self._conn
 
     def fit(self, documents: list[dict[str, Any]]) -> None:
@@ -408,23 +539,13 @@ class Fts5BM25Index(BM25Index):
         # Fresh DB every fit — fit() is a one-shot bulk-load.
         if os.path.exists(self._db_path):
             os.unlink(self._db_path)
-        if self._cjk_ngrams is None:
-            self._cjk_ngrams = True
         conn = sqlite3.connect(self._db_path)
         try:
             conn.execute(self._SCHEMA)
-            conn.execute(f"PRAGMA user_version = {int(self._cjk_ngrams)}")
+            conn.execute(f"PRAGMA user_version = {self._new_format}")
             conn.executemany(
                 "INSERT INTO bm25_passages(id, text) VALUES (?, ?)",
-                (
-                    (
-                        d["id"],
-                        _CJK_RUN.sub(_fts5_cjk_ngrams, d.get("text", ""))
-                        if self._cjk_ngrams
-                        else d.get("text", ""),
-                    )
-                    for d in documents
-                ),
+                ((d["id"], _fts5_passage(d.get("text", ""), self._new_format)) for d in documents),
             )
             conn.commit()
         finally:
@@ -432,48 +553,41 @@ class Fts5BM25Index(BM25Index):
 
     def update(self, remove_ids: list[str], documents: list[dict[str, Any]]) -> None:
         """Delete passages by ID and insert new ones, tokenized the way fit() chose."""
-        conn = self._connect()
-        conn.executemany("DELETE FROM bm25_passages WHERE id = ?", ((pid,) for pid in remove_ids))
-        conn.executemany(
-            "INSERT INTO bm25_passages(id, text) VALUES (?, ?)",
-            (
-                (
-                    d["id"],
-                    _CJK_RUN.sub(_fts5_cjk_ngrams, d.get("text", ""))
-                    if self._cjk_ngrams
-                    else d.get("text", ""),
-                )
-                for d in documents
-            ),
-        )
-        conn.commit()
+        with self._lock:
+            conn = self._connect()
+            conn.executemany(
+                "DELETE FROM bm25_passages WHERE id = ?", ((pid,) for pid in remove_ids)
+            )
+            conn.executemany(
+                "INSERT INTO bm25_passages(id, text) VALUES (?, ?)",
+                ((d["id"], _fts5_passage(d.get("text", ""), self._text_format)) for d in documents),
+            )
+            conn.commit()
 
     def search(self, query: str, top_k: int = 5) -> list["SearchResult"]:
-        # Expand CJK terms to the same n-grams used at index time. Older
-        # databases retain their legacy query behaviour via PRAGMA user_version.
-        conn = self._connect()
-        if self._cjk_ngrams:
-            fts5_query = _fts5_cjk_query(query)
-        else:
-            terms = re.sub(r"[^\w\s]", "", query).lower().split()
-            fts5_query = " OR ".join(terms)
-        if not fts5_query:
-            return []
-        rows = conn.execute(
-            "SELECT id, -bm25(bm25_passages) AS score "
-            "FROM bm25_passages WHERE bm25_passages MATCH ? "
-            "ORDER BY score DESC LIMIT ?",
-            (fts5_query, top_k),
-        ).fetchall()
+        # Build the query the way the passages were indexed. Older databases
+        # retain their legacy query behaviour via PRAGMA user_version.
+        with self._lock:
+            conn = self._connect()
+            fts5_query = _fts5_query(query, self._text_format)
+            if not fts5_query:
+                return []
+            rows = conn.execute(
+                "SELECT id, -bm25(bm25_passages) AS score "
+                "FROM bm25_passages WHERE bm25_passages MATCH ? "
+                "ORDER BY score DESC LIMIT ?",
+                (fts5_query, top_k),
+            ).fetchall()
         return [
             SearchResult(id=doc_id, score=float(score), text="", metadata={})
             for doc_id, score in rows
         ]
 
     def close(self) -> None:
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
 
 
 class LeannBuilder:
@@ -611,17 +725,19 @@ class LeannBuilder:
             return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         return str(len(self.chunks))
 
+    @staticmethod
+    def _explicit_passage_id(metadata: dict[str, Any]) -> Optional[str]:
+        # Integer dataset IDs start at 0. Only a missing, null or empty ID asks
+        # for an automatically assigned one. PassageManager keys offsets by string.
+        value = metadata.get("id")
+        if value is None:
+            return None
+        return str(value) or None
+
     def add_text(self, text: str, metadata: Optional[dict[str, Any]] = None):
         if metadata is None:
             metadata = {}
-        # An explicit ID is honoured even when it is falsy -- integer dataset IDs start
-        # at 0 -- and is stored as a string, because PassageManager keys offsets by the
-        # same string the backend hands back for a label.
-        explicit_id = metadata.get("id")
-        if explicit_id is None or str(explicit_id) == "":
-            passage_id = self._generate_passage_id(text)
-        else:
-            passage_id = str(explicit_id)
+        passage_id = self._explicit_passage_id(metadata) or self._generate_passage_id(text)
         chunk_data = {"id": passage_id, "text": text, "metadata": metadata}
         self.chunks.append(chunk_data)
 
@@ -645,6 +761,18 @@ class LeannBuilder:
             self.chunks = valid_chunks
             if not self.chunks:
                 raise ValueError("All provided chunks are empty or invalid. Nothing to index.")
+        seen_ids: set[str] = set()
+        for chunk in valid_chunks:
+            chunk_id = chunk.get("id")
+            if chunk_id is None:
+                continue
+            if chunk_id in seen_ids:
+                raise ValueError(
+                    f"Duplicate passage ID {chunk_id!r}: two chunks produced the same ID "
+                    f"(content-hash scheme with identical texts, or colliding explicit "
+                    f"IDs). Remove duplicates before building."
+                )
+            seen_ids.add(chunk_id)
         if self.dimensions is None:
             self.dimensions = len(
                 compute_embeddings(
@@ -654,6 +782,20 @@ class LeannBuilder:
                     use_server=False,
                     provider_options=self.embedding_options,
                 )[0]
+            )
+        texts_to_embed = [c["text"] for c in self.chunks]
+        embeddings = compute_embeddings(
+            texts_to_embed,
+            self.embedding_model,
+            self.embedding_mode,
+            use_server=False,
+            is_build=True,
+            provider_options=self.embedding_options,
+        )
+        # Check before writing, so a rejected build leaves any existing index untouched
+        if self.dimensions != embeddings.shape[1]:
+            raise ValueError(
+                f"Dimension mismatch: expected {self.dimensions}, got {embeddings.shape[1]}"
             )
         path = Path(index_path)
         index_dir = path.parent
@@ -685,15 +827,6 @@ class LeannBuilder:
                 offset_map[chunk["id"]] = offset
         with open(offset_file, "wb") as f:
             pickle.dump(offset_map, f)
-        texts_to_embed = [c["text"] for c in self.chunks]
-        embeddings = compute_embeddings(
-            texts_to_embed,
-            self.embedding_model,
-            self.embedding_mode,
-            use_server=False,
-            is_build=True,
-            provider_options=self.embedding_options,
-        )
         string_ids = [chunk["id"] for chunk in self.chunks]
         # Persist ID map alongside index so backends that return integer labels can remap to passage IDs
         try:
@@ -894,6 +1027,11 @@ class LeannBuilder:
             meta_data["is_compact"] = is_compact
             meta_data["is_pruned"] = bool(is_recompute)
 
+        if self.prebuild_bm25:
+            self._build_bm25_fts5(index_dir, index_name)
+            meta_data["bm25_backend"] = "fts5"
+            meta_data["bm25_db"] = f"{index_name}.bm25.sqlite"
+
         with open(leann_meta_path, "w", encoding="utf-8") as f:
             json.dump(meta_data, f, indent=2)
 
@@ -957,7 +1095,8 @@ class LeannBuilder:
 
     def update_index(self, index_path: str, remove_passage_ids: Optional[list[str]] = None) -> None:
         """Append new passages and vectors to an existing index (HNSW or IVF).
-        For IVF, optional remove_passage_ids removes those ids first (e.g. from file-change API).
+        IVF removes the requested IDs before adding valid replacements, after their
+        embeddings are ready. Rejected duplicate IDs still apply the requested removals.
         """
         if not self.chunks and not remove_passage_ids:
             raise ValueError("No new chunks or passage ids to remove provided for update.")
@@ -987,38 +1126,43 @@ class LeannBuilder:
 
         offset_map = load_offset_map(offset_file)
         existing_ids = set(offset_map.keys())
-        removed_ids: list[str] = []
+        removed_ids = (
+            list(remove_passage_ids) if remove_passage_ids and backend_name == "ivf" else []
+        )
+        # Plan the replacement IDs without modifying the persisted index yet.
+        existing_ids.difference_update(removed_ids)
 
-        # IVF: optional delete (for reindex / file-change: remove then re-insert)
-        if remove_passage_ids and backend_name == "ivf":
+        def remove_old_ivf_passages() -> None:
+            if not removed_ids:
+                return
             try:
                 from leann_backend_ivf import remove_ids as ivf_remove_ids
-
-                nremoved = ivf_remove_ids(str(path), remove_passage_ids)
-                if nremoved < len(remove_passage_ids):
-                    logger.warning(
-                        "IVF update_index: removed %d of %d requested passage IDs "
-                        "(some may have been stale).",
-                        nremoved,
-                        len(remove_passage_ids),
-                    )
             except ImportError:
                 raise RuntimeError(
                     "IVF backend required for remove_ids. Install leann-backend-ivf."
                 )
-            for pid in remove_passage_ids:
-                offset_map.pop(pid, None)
-            existing_ids -= set(remove_passage_ids)
-            removed_ids = list(remove_passage_ids)
 
-            # Compact passages.jsonl: rewrite keeping only entries in offset_map
+            nremoved = ivf_remove_ids(str(path), removed_ids)
+            if nremoved < len(removed_ids):
+                logger.warning(
+                    "IVF update_index: removed %d of %d requested passage IDs "
+                    "(some may have been stale).",
+                    nremoved,
+                    len(removed_ids),
+                )
+            for pid in removed_ids:
+                offset_map.pop(pid, None)
             self._compact_passages(passages_file, offset_file, offset_map)
 
-        if not self.chunks:
+        def finish_removals_only() -> None:
+            remove_old_ivf_passages()
             meta["total_passages"] = len(offset_map)
             with open(meta_path, "w", encoding="utf-8") as f:
                 json.dump(meta, f, indent=2)
             self._update_bm25(meta, index_dir, removed_ids, [])
+
+        if not self.chunks:
+            finish_removals_only()
             self.chunks.clear()
             return
 
@@ -1047,27 +1191,42 @@ class LeannBuilder:
             if not isinstance(text, str) or not text.strip():
                 continue
             metadata = chunk.setdefault("metadata", {})
-            passage_id = chunk.get("id") or metadata.get("id")
+            explicit_id = self._explicit_passage_id(metadata)
+            passage_id = chunk.get("id") or explicit_id
             # ``add_text()`` also stores a generated ID in ``chunk["id"]``, and under the
             # sequential scheme that ID is this builder's insertion position -- it says
             # nothing about the index being updated, so it must not be treated as taken.
-            positional_id = not metadata.get("id") and (
+            positional_id = explicit_id is None and (
                 self.passage_id_scheme == PASSAGE_ID_SCHEME_SEQUENTIAL
             )
             if passage_id and not positional_id and passage_id in existing_ids:
+                if removed_ids:
+                    finish_removals_only()
                 raise ValueError(f"Passage ID '{passage_id}' already exists in the index.")
             if positional_id:
                 chunk["id"] = None
             valid_chunks.append(chunk)
 
         if not valid_chunks:
-            # Remove-only or file emptied: we may have already removed ids, just update meta
-            meta["total_passages"] = len(offset_map)
-            with open(meta_path, "w", encoding="utf-8") as f:
-                json.dump(meta, f, indent=2)
-            self._update_bm25(meta, index_dir, removed_ids, [])
+            # A file can become empty; remove its old passages even without replacements.
+            finish_removals_only()
             self.chunks.clear()
             return
+
+        # IDs kept by this batch (explicit or already assigned) count as taken
+        # for the positional fill below — otherwise a positional chunk can be
+        # stamped with an ID an explicit chunk in the same batch already claimed.
+        claimed_ids: set[str] = set()
+        for chunk in valid_chunks:
+            cid = chunk["id"]
+            if cid is None:
+                continue
+            if cid in claimed_ids:
+                if removed_ids:
+                    finish_removals_only()
+                raise ValueError(f"Passage ID '{cid}' is used by multiple new chunks.")
+            claimed_ids.add(cid)
+        existing_ids |= claimed_ids
 
         next_id = 0
         for chunk in valid_chunks:
@@ -1104,6 +1263,12 @@ class LeannBuilder:
 
         # IVF: add_vectors then append passages/offset (no ZMQ/server)
         if backend_name == "ivf":
+            if removed_ids and embeddings.shape[0] != len(valid_chunks):
+                raise ValueError(
+                    "The embedding provider must return one vector per replacement passage."
+                )
+            # Keep old passages until the replacement embeddings have been validated.
+            remove_old_ivf_passages()
             for i, chunk in enumerate(valid_chunks):
                 pid = chunk.get("id") or chunk.get("metadata", {}).get("id")
                 if not pid:
@@ -1261,7 +1426,10 @@ class LeannBuilder:
                         passages_file=str(meta_path),
                         distance_metric=distance_metric,
                         use_daemon=False,
-                        enable_warmup=False,
+                        # Load the model before the server takes requests: index.add() below
+                        # gives each fetch 30 s and aborts the process when a distance reply
+                        # does not come, while start_server() waits up to 120 s for warm-up.
+                        enable_warmup=True,
                         provider_options=passage_provider_options,
                     )
                     if not server_started:
@@ -1450,7 +1618,10 @@ class LeannSearcher:
                 Example: {"chapter": {"<=": 5}, "tags": {"in": ["fiction", "drama"]}}
             vector_weight: Weight of vector search in hybrid scoring (0.0-1.0).
                 1.0 = pure vector search (default), 0.0 = pure BM25 keyword search,
-                anything in between linearly fuses the two.
+                anything in between linearly fuses the two over each list's best
+                max(top_k, min(50, complexity)) passages, after scaling each list's scores
+                to [0, 1] (vector scores between the worst and the best candidate, BM25 scores
+                by the best), so a hybrid result's score is in [0, 1].
             **kwargs: Backend-specific parameters. Accepts a deprecated `gemma=` alias
                 for `vector_weight`; passing it emits a DeprecationWarning.
 
@@ -1493,6 +1664,8 @@ class LeannSearcher:
                 f"  ⚠️  Requested top_k ({original_top_k}) exceeds total documents ({total_docs})"
             )
             logger.warning(f"  ✅ Auto-adjusted top_k to {top_k} to match available documents")
+        hybrid = 0.0 < vector_weight < 1.0
+        candidates = max(top_k, min(_HYBRID_POOL, complexity, total_docs)) if hybrid else top_k
 
         # Initialize so it's in scope for the query-log path even when only BM25 runs.
         query_embedding: Optional[np.ndarray] = None
@@ -1577,27 +1750,49 @@ class LeannSearcher:
 
             results = self.backend_impl.search(
                 query_embedding,
-                top_k,
+                candidates,
                 **backend_search_kwargs,
             )
 
         # Handle hybrid search
-        if 0.0 < vector_weight < 1.0:
+        if hybrid:
             logger.info(f"  🌟 Hybrid search enabled with vector_weight={vector_weight}")
             bm25_weight = 1.0 - vector_weight
-            bm25_results = self._bm25_search(query, top_k)
+            bm25_results = self._bm25_search(query, candidates)
+            # The two lists are on unrelated scales, so each is scaled to [0, 1] before weighting:
+            # the vector scores after the sign correction below, from the worst (0) to the best
+            # (1); the BM25 scores by the first (the best), as FTS5 scores every match above 0.
+            # A passage missing from a list gets 0 from it.
             hybrid_scores: dict[str, float] = {}
-            # Add vector search scores (weighted by vector_weight)
+            # Vector scores are similarities for inner-product metrics but
+            # distances for L2 (and always for flashlib*), so distance scores
+            # must be negated before fusion — fusion assumes higher-is-better.
+            vector_is_distance = _vector_scores_are_distances(
+                str(self.meta_data.get("backend_name", "")),
+                (self.meta_data.get("backend_kwargs") or {}).get("distance_metric"),
+            )
+            vector_sign = -1.0 if vector_is_distance else 1.0
             if "labels" in results and "distances" in results:
-                for doc_id, score in zip(results["labels"][0], results["distances"][0]):
-                    hybrid_scores[doc_id] = vector_weight * score
-            # Add BM25 scores (weighted by bm25_weight)
+                # A FAISS backend fills the end of a list shorter than asked with the label -1 and
+                # a sentinel distance (IVF once removals have emptied the lists it probes).
+                vector_hits = [
+                    (doc_id, vector_sign * float(score))
+                    for doc_id, score in zip(results["labels"][0], results["distances"][0])
+                    if doc_id != "-1"
+                ]
+                if vector_hits:
+                    worst = min(score for _, score in vector_hits)
+                    span = max(score for _, score in vector_hits) - worst
+                    for doc_id, score in vector_hits:
+                        scaled = (score - worst) / span if span else 1.0
+                        hybrid_scores[doc_id] = vector_weight * scaled
             for bm25_result in bm25_results:
                 doc_id = bm25_result.id
+                scaled = bm25_result.score / bm25_results[0].score
                 if doc_id in hybrid_scores:
-                    hybrid_scores[doc_id] += bm25_weight * bm25_result.score
+                    hybrid_scores[doc_id] += bm25_weight * scaled
                 else:
-                    hybrid_scores[doc_id] = bm25_weight * bm25_result.score
+                    hybrid_scores[doc_id] = bm25_weight * scaled
 
             sorted_hybrid = sorted(hybrid_scores.items(), key=lambda x: x[1], reverse=True)[:top_k]
             results["labels"] = [[doc_id for doc_id, _ in sorted_hybrid]]
@@ -1832,18 +2027,24 @@ class LeannSearcher:
         return matches[:top_k]
 
     def cleanup(self):
-        """Explicitly cleanup embedding server and backend index resources.
+        """Release the embedding server, backend index and BM25 resources.
         This method should be called after you're done using the searcher,
         especially in test environments or batch processing scenarios.
         On Windows, this releases file handles held by native backends
         (e.g., DiskANN memory-mapped index files).
         """
-        backend = getattr(self.backend_impl, "embedding_server_manager", None)
-        if backend is not None:
-            backend.stop_server()
-        close_fn = getattr(self.backend_impl, "close", None)
-        if close_fn is not None:
-            close_fn()
+        try:
+            backend = getattr(self.backend_impl, "embedding_server_manager", None)
+            if backend is not None:
+                backend.stop_server()
+            close_fn = getattr(self.backend_impl, "close", None)
+            if close_fn is not None:
+                close_fn()
+        finally:
+            close_bm25 = getattr(self.bm25_scorer, "close", None)
+            if close_bm25 is not None:
+                close_bm25()
+                self.bm25_scorer = None
 
     # Enable automatic cleanup patterns
     def __enter__(self):
@@ -1887,7 +2088,7 @@ class LeannChat:
         complexity: int = 64,
         beam_width: int = 1,
         prune_ratio: float = 0.0,
-        recompute_embeddings: bool = True,
+        recompute_embeddings: Optional[bool] = None,
         pruning_strategy: Literal["global", "local", "proportional"] = "global",
         llm_kwargs: Optional[dict[str, Any]] = None,
         expected_zmq_port: int = 5557,

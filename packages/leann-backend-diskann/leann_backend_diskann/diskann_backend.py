@@ -128,6 +128,41 @@ def _calculate_smart_memory_config(data: np.ndarray) -> tuple[float, float]:
     return search_memory_gb, build_memory_gb
 
 
+# At module level because the spawn and forkserver start methods pickle the process target.
+def _run_build(
+    work_dir: str,
+    metric: Any,
+    data_file: str,
+    prefix: str,
+    complexity: int,
+    graph_degree: int,
+    search_mem: float,
+    build_mem: float,
+    num_threads: int,
+    pq_disk_bytes: int,
+    out_q: "mp.Queue[tuple[bool, str]]",
+) -> None:
+    try:
+        from . import _diskannpy as diskannpy  # type: ignore
+
+        with chdir(work_dir):
+            diskannpy.build_disk_float_index(
+                metric,
+                data_file,
+                prefix,
+                complexity,
+                graph_degree,
+                search_mem,
+                build_mem,
+                num_threads,
+                pq_disk_bytes,
+                "",
+            )
+        out_q.put((True, "ok"))
+    except Exception as e:
+        out_q.put((False, str(e)))
+
+
 @register_backend("diskann")
 class DiskannBackend(LeannBackendFactoryInterface):
     @staticmethod
@@ -269,39 +304,6 @@ class DiskannBuilder(LeannBackendBuilderInterface):
         try:
             # Build in a child process so native crashes/exits in diskannpy
             # do not terminate the main CLI process silently.
-            def _run_build(
-                work_dir: str,
-                metric: Any,
-                data_file: str,
-                prefix: str,
-                complexity: int,
-                graph_degree: int,
-                search_mem: float,
-                build_mem: float,
-                num_threads: int,
-                pq_disk_bytes: int,
-                out_q: "mp.Queue[tuple[bool, str]]",
-            ) -> None:
-                try:
-                    from . import _diskannpy as diskannpy  # type: ignore
-
-                    with chdir(work_dir):
-                        diskannpy.build_disk_float_index(
-                            metric,
-                            data_file,
-                            prefix,
-                            complexity,
-                            graph_degree,
-                            search_mem,
-                            build_mem,
-                            num_threads,
-                            pq_disk_bytes,
-                            "",
-                        )
-                    out_q.put((True, "ok"))
-                except Exception as e:
-                    out_q.put((False, str(e)))
-
             queue: mp.Queue[tuple[bool, str]] = mp.Queue()
             proc = mp.Process(
                 target=_run_build,

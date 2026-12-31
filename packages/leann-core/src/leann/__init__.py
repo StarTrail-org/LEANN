@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .api import LeannBuilder, LeannChat, LeannSearcher
+    from .chat import ChatError
     from .react_agent import ReActAgent, create_react_agent
     from .registry import BACKEND_REGISTRY
 
@@ -43,10 +44,12 @@ _LAZY_ATTRS = {
     "ReActAgent": ".react_agent",
     "create_react_agent": ".react_agent",
     "BACKEND_REGISTRY": ".registry",
+    "ChatError": ".chat",
 }
 
 __all__ = [
     "BACKEND_REGISTRY",
+    "ChatError",
     "LeannBuilder",
     "LeannChat",
     "LeannSearcher",

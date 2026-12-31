@@ -62,6 +62,7 @@ def get_model_token_limit(
     model_name: str,
     base_url: Optional[str] = None,
     default: int = 2048,
+    provider: Optional[str] = None,
 ) -> int:
     """
     Get token limit for a given embedding model.
@@ -72,6 +73,7 @@ def get_model_token_limit(
         model_name: Name of the embedding model
         base_url: Base URL of the embedding server (for dynamic discovery)
         default: Default token limit if model not found
+        provider: Optional embedding provider/mode (e.g. "ollama") to bypass URL heuristics
 
     Returns:
         Token limit for the model in tokens
@@ -85,8 +87,9 @@ def get_model_token_limit(
 
     # Try Ollama dynamic discovery if base_url provided
     if base_url:
-        # Detect Ollama servers by port or "ollama" in URL
-        if "11434" in base_url or "ollama" in base_url.lower():
+        # Detect Ollama servers by explicit provider, default port, or "ollama" in URL
+        is_ollama = (provider or "").lower() == "ollama"
+        if is_ollama or "11434" in base_url or "ollama" in base_url.lower():
             limit = _query_ollama_context_limit(model_name, base_url)
             if limit:
                 _token_limit_cache[cache_key] = limit
@@ -286,20 +289,21 @@ def _query_lmstudio_context_limit(model_name: str, base_url: str) -> Optional[in
     """
     # Inline JavaScript using @lmstudio/sdk
     # Note: Load model temporarily for metadata, then unload to respect JIT auto-evict
-    js_code = f"""
-    const {{ LMStudioClient }} = require('@lmstudio/sdk');
-    (async () => {{
-        try {{
-            const client = new LMStudioClient({{ baseUrl: '{base_url}' }});
-            const model = await client.embedding.load('{model_name}', {{ verbose: false }});
+    js_code = """
+    const { LMStudioClient } = require('@lmstudio/sdk');
+    const [baseUrl, modelName] = process.argv.slice(1);
+    (async () => {
+        try {
+            const client = new LMStudioClient({ baseUrl });
+            const model = await client.embedding.load(modelName, { verbose: false });
             const contextLength = await model.getContextLength();
             await model.unload();  // Unload immediately to respect JIT auto-evict settings
-            console.log(JSON.stringify({{ contextLength, identifier: '{model_name}' }}));
-        }} catch (error) {{
-            console.error(JSON.stringify({{ error: error.message }}));
+            console.log(JSON.stringify({ contextLength, identifier: modelName }));
+        } catch (error) {
+            console.error(JSON.stringify({ error: error.message }));
             process.exit(1);
-        }}
-    }})();
+        }
+    })();
     """
 
     try:
@@ -328,7 +332,7 @@ def _query_lmstudio_context_limit(model_name: str, base_url: str) -> Optional[in
             pass
 
         result = subprocess.run(
-            ["node", "-e", js_code],
+            ["node", "-e", js_code, "--", base_url, model_name],
             capture_output=True,
             text=True,
             timeout=10,
@@ -342,7 +346,11 @@ def _query_lmstudio_context_limit(model_name: str, base_url: str) -> Optional[in
         data = json.loads(result.stdout)
         context_length = data.get("contextLength")
 
-        if context_length and context_length > 0:
+        if (
+            isinstance(context_length, int)
+            and not isinstance(context_length, bool)
+            and context_length > 0
+        ):
             logger.info(f"LM Studio SDK detected {model_name} context length: {context_length}")
             return context_length
 
@@ -641,7 +649,6 @@ def compute_embeddings_sentence_transformers(
         batch_size = _resolve_adaptive_batch_size(device, model_name)
 
     trust_remote_code = _resolve_trust_remote_code()
-    _assert_remote_code_available(model_name, trust_remote_code)
 
     # Create cache key
     cache_key = (
@@ -660,6 +667,8 @@ def compute_embeddings_sentence_transformers(
         logger.info(f"Using cached optimized model: {model_name}")
         model = cast(_SentenceTransformerLike, _model_cache[cache_key])
     else:
+        # Reads the config from the Hugging Face Hub, so only check on a cache miss.
+        _assert_remote_code_available(model_name, trust_remote_code)
         logger.info(f"Loading and caching optimized SentenceTransformer model: {model_name}")
         from sentence_transformers import SentenceTransformer
 
@@ -1030,6 +1039,14 @@ def compute_embeddings_openai(
             max_batch_size,
         )
 
+    # AssetFeed's embeddings endpoint accepts at most 64 inputs per request.
+    if "api.assetfeed.com" in (resolved_base_url or ""):
+        max_batch_size = min(max_batch_size, 64)
+        logger.info(
+            "Detected AssetFeed OpenAI-compatible base_url; capping embedding batch_size to %d.",
+            max_batch_size,
+        )
+
     # if avg len is less than 1000, use the max batch size
 
     try:
@@ -1315,7 +1332,7 @@ def compute_embeddings_ollama(
         texts = [f"{prompt_template}{text}" for text in texts]
 
     # Get model token limit and apply truncation before batching
-    token_limit = get_model_token_limit(model_name, base_url=resolved_host)
+    token_limit = get_model_token_limit(model_name, base_url=resolved_host, provider="ollama")
     logger.info(f"Model '{model_name}' token limit: {token_limit}")
 
     # Apply truncation to all texts before batch processing

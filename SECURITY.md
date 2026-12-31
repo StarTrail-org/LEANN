@@ -46,6 +46,18 @@ internet), and vulnerabilities in third-party dependencies that are already
 public — please report those upstream, though we do want to know if LEANN
 pins an affected version.
 
+## Pinned dependencies (`uv.lock`)
+
+`pyproject.toml` declares compatible version ranges for library consumers. The
+canonical pinned dependency set (with exact versions and hashes) is
+[`uv.lock`](uv.lock).
+
+- Install the exact locked environment: `uv sync --frozen`
+- Export a pinned requirements file for external scanners or tooling:
+  `uv export --frozen --no-emit-project -o requirements.lock.txt`
+- Automated OSV vulnerability scans run against `uv.lock` via
+  [`.github/workflows/osv-scanner.yml`](.github/workflows/osv-scanner.yml).
+
 ## Supported versions
 
 Fixes land on `main` and ship in the next release. If you are on an older
