@@ -18,6 +18,7 @@ import streamlit as st
 from guided_pipeline import EMBEDDING_MODEL, SUPPORTED_TEXT_EXTENSIONS
 from leann.api import LeannBuilder, LeannSearcher
 from leann.registry import BACKEND_REGISTRY
+from model_evaluation import calculate_classification_metrics
 from product_workspace import (
     COMMON_CONNECTOR_ARGUMENTS,
     CONNECTORS,
@@ -34,8 +35,17 @@ from product_workspace import (
 logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-PRODUCT_PAGES = ("Home", "Indexes", "Build", "Search", "Chat", "Evaluator walkthrough")
+PRODUCT_PAGES = (
+    "Home",
+    "Indexes",
+    "Build",
+    "Model evaluation",
+    "Search",
+    "Chat",
+    "Evaluator walkthrough",
+)
 UPLOAD_EXTENSIONS = sorted(SUPPORTED_TEXT_EXTENSIONS | {".pdf"})
+MAX_EVALUATION_CSV_BYTES = 25 * 1024 * 1024
 GENERATION_CHOICES = (
     "Retrieval only",
     "Ollama (local)",
@@ -800,6 +810,210 @@ def _render_search(indexes: list[LocalIndex]) -> None:
     _show_results(results)
 
 
+def _render_model_evaluation() -> None:
+    import pandas as pd
+
+    st.title("Model evaluation")
+    st.write(
+        "Calculate classification metrics from a labeled CSV containing actual labels, "
+        "predicted labels, and optional prediction scores."
+    )
+    st.info(
+        "This evaluates predictions you provide. It does not execute uploaded model files or "
+        "infer results from a PDF report."
+    )
+    st.code(
+        "y_true,y_pred,y_score\n0,0,0.12\n1,1,0.91\n1,0,0.66",
+        language="csv",
+    )
+    upload = st.file_uploader(
+        "Upload a labeled predictions CSV",
+        type=("csv",),
+        key="evaluation_csv",
+    )
+    if upload is None:
+        return
+    if upload.size > MAX_EVALUATION_CSV_BYTES:
+        st.error("The evaluation CSV must be 25 MiB or smaller.")
+        return
+
+    try:
+        frame = pd.read_csv(upload)
+    except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as exc:
+        st.error(f"Could not read the CSV: {exc}")
+        return
+    if frame.empty:
+        st.error("The CSV has no evaluation rows.")
+        return
+    if len(frame.columns) < 2:
+        st.error("The CSV needs separate actual-label and predicted-label columns.")
+        return
+
+    columns = list(frame.columns)
+    st.caption(f"{len(frame):,} rows | {len(columns)} columns")
+    with st.expander("Preview uploaded data"):
+        st.dataframe(frame.head(10), hide_index=True, use_container_width=True)
+
+    actual_default = next(
+        (
+            index
+            for index, column in enumerate(columns)
+            if str(column).lower() in {"y_true", "actual", "actual_label", "target", "label"}
+        ),
+        0,
+    )
+    actual_column = st.selectbox(
+        "Actual / ground-truth label column",
+        columns,
+        index=actual_default,
+        key="evaluation_actual_column",
+    )
+    prediction_columns = [column for column in columns if column != actual_column]
+    predicted_default = next(
+        (
+            index
+            for index, column in enumerate(prediction_columns)
+            if str(column).lower()
+            in {"y_pred", "predicted", "predicted_label", "prediction", "pred"}
+        ),
+        0,
+    )
+    predicted_column = st.selectbox(
+        "Predicted label column",
+        prediction_columns,
+        index=predicted_default,
+        key="evaluation_predicted_column",
+    )
+    if frame[actual_column].isna().any() or frame[predicted_column].isna().any():
+        st.error("Actual and predicted labels cannot contain missing values.")
+        return
+
+    classes = [
+        value.item() if hasattr(value, "item") else value
+        for value in pd.unique(frame[actual_column])
+    ]
+    if len(classes) == 2:
+        average_choice = st.selectbox(
+            "Precision / recall / F1 averaging",
+            ("Positive class", "Macro", "Weighted", "Micro"),
+            help="Positive-class metrics are the usual binary classification scores.",
+        )
+        positive_label = st.selectbox(
+            "Positive class",
+            classes,
+            index=len(classes) - 1,
+            key="evaluation_positive_label",
+        )
+    else:
+        average_choice = st.selectbox(
+            "Precision / recall / F1 averaging",
+            ("Macro", "Weighted", "Micro"),
+            help="Macro treats each class equally; weighted accounts for class support.",
+        )
+        positive_label = None
+
+    average = {
+        "Positive class": "binary",
+        "Macro": "macro",
+        "Weighted": "weighted",
+        "Micro": "micro",
+    }[average_choice]
+    numeric_columns = [
+        column
+        for column in columns
+        if column not in {actual_column, predicted_column}
+        and pd.api.types.is_numeric_dtype(frame[column])
+    ]
+    positive_score_column = None
+    class_score_columns: dict[Any, Any] = {}
+    auc_average = "macro"
+    auc_multi_class = "ovr"
+    if len(classes) == 2:
+        positive_score_column = st.selectbox(
+            "Optional positive-class score/probability column for ROC-AUC",
+            [None, *numeric_columns],
+            format_func=lambda column: "Not provided" if column is None else str(column),
+            key="evaluation_binary_score_column",
+        )
+    elif len(classes) > 2:
+        st.caption(
+            "For multiclass ROC-AUC, select one probability column per class; each row's "
+            "probabilities must sum to 1."
+        )
+        for index, label in enumerate(classes):
+            class_score_columns[label] = st.selectbox(
+                f"Probability column for class {label!r}",
+                [None, *numeric_columns],
+                format_func=lambda column: "Not provided" if column is None else str(column),
+                key=f"evaluation_class_score_{index}",
+            )
+        auc_average = st.selectbox("Multiclass ROC-AUC average", ("macro", "weighted"))
+        auc_multi_class = st.selectbox(
+            "Multiclass ROC-AUC strategy",
+            ("ovr", "ovo"),
+            format_func=lambda value: "One-vs-rest" if value == "ovr" else "One-vs-one",
+        )
+
+    if not st.button("Calculate metrics", type="primary", key="calculate_metrics"):
+        return
+    if actual_column == predicted_column:
+        st.error("Choose different columns for actual and predicted labels.")
+        return
+
+    try:
+        metrics = calculate_classification_metrics(
+            frame[actual_column].tolist(),
+            frame[predicted_column].tolist(),
+            average=average,
+            positive_label=positive_label,
+            positive_scores=(
+                _numeric_csv_values(frame, positive_score_column)
+                if positive_score_column is not None
+                else None
+            ),
+            class_scores=(
+                {
+                    label: _numeric_csv_values(frame, column)
+                    for label, column in class_score_columns.items()
+                    if column is not None
+                }
+                if any(column is not None for column in class_score_columns.values())
+                else None
+            ),
+            auc_average=auc_average,
+            auc_multi_class=auc_multi_class,
+        )
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+
+    st.caption(
+        f"Computed from {metrics.sample_count:,} rows | "
+        f"Precision, recall, and F1 averaging: {average_choice.lower()}"
+        + (f" (positive class: {positive_label!r})" if average == "binary" else "")
+    )
+    metric_columns = st.columns(5)
+    metric_columns[0].metric("Accuracy", f"{metrics.accuracy:.4f}")
+    metric_columns[1].metric("Precision", f"{metrics.precision:.4f}")
+    metric_columns[2].metric("Recall", f"{metrics.recall:.4f}")
+    metric_columns[3].metric("F1-score", f"{metrics.f1:.4f}")
+    metric_columns[4].metric(
+        "ROC-AUC",
+        f"{metrics.roc_auc:.4f}" if metrics.roc_auc is not None else "N/A",
+    )
+    if metrics.roc_auc_note:
+        st.caption(metrics.roc_auc_note)
+
+
+def _numeric_csv_values(frame: Any, column: Any) -> list[float]:
+    import pandas as pd
+
+    values = pd.to_numeric(frame[column], errors="coerce")
+    if values.isna().any():
+        raise ValueError(f"Score column {column!r} contains missing or non-numeric values.")
+    return [float(value) for value in values]
+
+
 def _llm_config(
     provider: str,
     model: str,
@@ -1008,6 +1222,8 @@ def main() -> None:
         _render_indexes(index_root, indexes, errors)
     elif page == "Build":
         _build_form(index_root)
+    elif page == "Model evaluation":
+        _render_model_evaluation()
     elif page == "Search":
         _render_search(indexes)
     elif page == "Chat":

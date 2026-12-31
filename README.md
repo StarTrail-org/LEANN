@@ -250,7 +250,8 @@ response = chat.ask("How much storage does LEANN save?", top_k=1)
 ### Local workspace UI
 
 Run the single-user workspace locally to build and manage real indexes from
-folders, uploads, or existing source integrations:
+folders, uploads, or existing source integrations, and evaluate classification
+metrics from labeled prediction CSVs:
 
 ```powershell
 python -m pip install -r apps/streamlit_demo/requirements.txt

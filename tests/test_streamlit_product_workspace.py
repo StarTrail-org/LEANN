@@ -145,7 +145,15 @@ def test_product_app_navigation_renders_every_page(monkeypatch):
 
     monkeypatch.syspath_prepend(APP_DIRECTORY)
     app_file = Path(APP_DIRECTORY) / "product_app.py"
-    pages = ("Home", "Indexes", "Build", "Search", "Chat", "Evaluator walkthrough")
+    pages = (
+        "Home",
+        "Indexes",
+        "Build",
+        "Model evaluation",
+        "Search",
+        "Chat",
+        "Evaluator walkthrough",
+    )
     app = AppTest.from_file(str(app_file), default_timeout=30).run()
 
     assert not app.exception

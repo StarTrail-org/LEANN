@@ -31,6 +31,28 @@ consent before using an external embedding provider.
 The **Evaluator walkthrough** page links to the separate technical evaluator
 app below.
 
+### Model evaluation
+
+Choose **Model evaluation** in the local workspace and upload a CSV containing
+one row per test example, with an actual-label column and a predicted-label
+column. For example:
+
+```csv
+y_true,y_pred,y_score
+0,0,0.12
+1,1,0.91
+1,0,0.66
+```
+
+The app reports accuracy, precision, recall, F1-score, and ROC-AUC. For binary
+classification, choose the positive class and optionally provide its score or
+probability column to calculate ROC-AUC. For multiclass ROC-AUC, provide one
+probability column per class, with probabilities summing to 1 for each row.
+Precision, recall, and F1 can use positive-class, macro, weighted, or micro
+averaging, as applicable. The app evaluates supplied predictions; it does not
+load or execute uploaded model code. A policy/report PDF alone does not contain
+the labeled test outputs needed to calculate these metrics.
+
 ## Evaluator Lab
 
 The Streamlit app is a guided, interactive explanation of LEANN's text-retrieval
