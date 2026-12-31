@@ -37,6 +37,8 @@ dependencies = [
     "PyPDF2>=3.0.0",
     "pymupdf>=1.23.0,<2",
     "pdfplumber>=0.10.0",
+    "docx2txt>=0.9",  # Backs llama-index's default .docx reader
+    "python-pptx>=1.0.0",  # Backs llama-index's default .pptx reader
     "nbconvert>=7.0.0",  # For .ipynb file support
     # cli.py imports handle_negation and rule_from_pattern, which are not documented API;
     # check that a new release keeps them before raising the cap.
