@@ -398,6 +398,50 @@ def test_reconstruct_build_args_keeps_passage_id_scheme(tmp_path, monkeypatch, s
     assert cli.create_parser().parse_args(reconstructed).id_scheme == scheme
 
 
+@pytest.mark.parametrize(
+    "stored, requested, rebuild",
+    [
+        ("team-a/encoder", "team-b/encoder", True),
+        ("team-a/encoder", "encoder", True),
+        ("sentence-transformers/all-MiniLM-L6-v2", "all-MiniLM-L6-v2", False),
+        ("all-MiniLM-L6-v2", "sentence-transformers/all-MiniLM-L6-v2", False),
+        ("sentence-transformers/local", "local", True),
+    ],
+)
+def test_incremental_build_checks_the_model_namespace(
+    tmp_path, monkeypatch, stored, requested, rebuild
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "local").mkdir()
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    embedded = []
+
+    def embed(texts, *args, **kwargs):
+        if kwargs.get("is_build"):
+            embedded.extend(texts)
+        return np.array([[len(text), 1.0] for text in texts], dtype=np.float32)
+
+    monkeypatch.setattr("leann.api.compute_embeddings", embed)
+    monkeypatch.setattr("leann.embedding_compute.get_model_token_limit", lambda *a, **kw: 512)
+    cli = LeannCLI()
+    monkeypatch.setattr(cli, "register_project_dir", lambda: None)
+    build = ["build", "sample", "--docs", str(docs), "--no-recompute", "--embedding-model"]
+
+    (docs / "a.md").write_text("first", encoding="utf-8")
+    asyncio.run(cli.build_index(cli.create_parser().parse_args([*build, stored])))
+    embedded.clear()
+    (docs / "b.md").write_text("second", encoding="utf-8")
+    asyncio.run(cli.build_index(cli.create_parser().parse_args([*build, requested])))
+
+    assert sorted(embedded) == (["first", "second"] if rebuild else ["second"])
+    index = cli.indexes_dir / "sample"
+    meta = json.loads((index / "documents.leann.meta.json").read_text(encoding="utf-8"))
+    assert meta["embedding_model"] == (requested if rebuild else stored)
+    passages = (index / "documents.leann.passages.jsonl").read_text(encoding="utf-8")
+    assert sorted(json.loads(line)["text"] for line in passages.splitlines()) == ["first", "second"]
+
+
 def test_rebuild_keeps_backend_options_after_an_update_without_them(tmp_path, monkeypatch):
     # The update records its own command's options, None for each one it was not given, while
     # the index keeps the graph that the options of its first build made.
