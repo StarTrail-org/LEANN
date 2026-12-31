@@ -247,6 +247,14 @@ chat = LeannChat(INDEX_PATH, llm_config={"type": "hf", "model": "Qwen/Qwen3-0.6B
 response = chat.ask("How much storage does LEANN save?", top_k=1)
 ```
 
+### Guided evaluator lab
+
+For a step-by-step view of parsing, chunking, embeddings, HNSW indexing,
+recomputation, retrieval, RAG, and labeled evaluation, see the
+[LEANN Evaluator Lab guide](apps/streamlit_demo/README.md). It includes a
+locally runnable interactive app and documents the authentication and private
+storage configuration needed before enabling hosted user uploads.
+
 ## RAG on Everything!
 
 LEANN supports RAG on various data sources including documents (`.pdf`, `.txt`, `.md`), Apple Mail, Google Search History, WeChat, ChatGPT conversations, Claude conversations, iMessage conversations, and **live data from any platform through MCP (Model Context Protocol) servers** - including Slack, Twitter, and more.

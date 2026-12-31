@@ -702,6 +702,48 @@ class TestQueryTemplateApplicationInComputeEmbedding:
         assert captured_queries[0] == "task: search result | query: vector database"
         assert result.shape == (1, 768)
 
+    def test_query_embedding_falls_back_when_server_fails(self, temp_index_with_template, capsys):
+        """A server failure must not block direct embedding fallback."""
+        from leann.searcher_base import BaseSearcher
+
+        class TestSearcher(BaseSearcher):
+            def search(
+                self,
+                query,
+                top_k,
+                complexity=64,
+                beam_width=1,
+                prune_ratio=0.0,
+                recompute_embeddings=False,
+                pruning_strategy="global",
+                zmq_port=None,
+                **kwargs,
+            ):
+                return {"labels": [], "distances": []}
+
+        searcher = object.__new__(TestSearcher)
+        searcher.index_path = Path(temp_index_with_template)
+        searcher.index_dir = searcher.index_path.parent
+        searcher.meta = json.loads(
+            (searcher.index_dir / f"{searcher.index_path.name}.meta.json").read_text()
+        )
+        searcher.embedding_model = searcher.meta["embedding_model"]
+        searcher.embedding_mode = searcher.meta["embedding_mode"]
+        searcher.embedding_options = searcher.meta["embedding_options"]
+        searcher.enable_warmup = False
+        searcher.use_daemon = False
+        searcher.daemon_ttl_seconds = 0
+        searcher.query_cache = Mock()
+        searcher.query_cache.get.return_value = None
+        searcher._ensure_server_running = Mock(side_effect=RuntimeError("worker unavailable"))
+
+        expected = np.ones((1, 768), dtype=np.float32)
+        with patch("leann.embedding_compute.compute_embeddings", return_value=expected):
+            result = searcher.compute_query_embedding("vector database")
+
+        assert np.array_equal(result, expected)
+        assert "Falling back to direct model loading..." in capsys.readouterr().out
+
     def test_query_template_without_template_parameter(self, temp_index_with_template):
         """Test that query is unchanged when no template is provided"""
         from leann.searcher_base import BaseSearcher
