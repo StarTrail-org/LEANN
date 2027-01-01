@@ -51,6 +51,10 @@ leann react my-index "What are the main features discussed?" \
 - `--max-iterations`: Maximum number of search iterations (default: `5`)
 - `--api-base`: Base URL for OpenAI-compatible APIs
 - `--api-key`: API key for cloud LLM providers
+- `--web-search-provider`: Web search provider (`serper`, `keenable`) - default: `serper` (or set `LEANN_WEB_SEARCH_PROVIDER`)
+- `--serper-api-key`: Serper API key for web search (or set `SERPER_API_KEY`)
+- `--keenable-api-key`: Keenable API key for web search when using `--web-search-provider keenable` (or set `KEENABLE_API_KEY`)
+- `--jina-api-key`: Jina API key for `visit_page` full-page fetching (or set `JINA_API_KEY`)
 
 ### Python API
 
@@ -166,6 +170,36 @@ leann react my-index "question" --top-k 10
 
 # More iterations for complex questions
 leann react my-index "question" --max-iterations 10
+```
+
+### Web Search Providers
+
+When an API key is configured for the selected provider, the ReAct agent unlocks `web_search` and `visit_page` (via Jina Reader) alongside `leann_search`:
+
+- **Serper (default)**: Set `SERPER_API_KEY` or pass `--serper-api-key`.
+- **Keenable (opt-in)**: Pass `--web-search-provider keenable` (or set `LEANN_WEB_SEARCH_PROVIDER=keenable`) and set `KEENABLE_API_KEY` or pass `--keenable-api-key`. Requests cap `max_results` at 50 (Keenable's API limit).
+
+```bash
+# Default provider (Serper)
+SERPER_API_KEY=... leann react my-index "what changed in the latest release?"
+
+# Opt-in provider (Keenable)
+KEENABLE_API_KEY=... leann react my-index "what changed in the latest release?" \
+  --web-search-provider keenable
+```
+
+```python
+from leann.react_agent import ReActAgent
+
+# Default: Serper via SERPER_API_KEY
+agent = ReActAgent(searcher=searcher, llm_config=llm_config)
+
+# Opt-in: Keenable via KEENABLE_API_KEY
+agent = ReActAgent(
+    searcher=searcher,
+    llm_config=llm_config,
+    web_search_provider="keenable",
+)
 ```
 
 ## Understanding the Output
