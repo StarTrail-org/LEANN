@@ -24,6 +24,7 @@ from leann.interface import LeannBackendSearcherInterface
 
 from .chat import get_llm
 from .embedding_server_manager import EmbeddingServerManager
+from .faiss_io import read_faiss_index, write_faiss_index
 from .index_offsets import load_offset_map
 from .interface import LeannBackendFactoryInterface
 from .metadata_filter import MetadataFilterEngine
@@ -1325,7 +1326,7 @@ class LeannBuilder:
         # HNSW path below
         from leann_backend_hnsw import faiss
 
-        index = faiss.read_index(str(index_file))
+        index = read_faiss_index(faiss, index_file)
         if hasattr(index, "is_recompute"):
             index.is_recompute = needs_recompute
             print(f"index.is_recompute: {index.is_recompute}")
@@ -1454,7 +1455,7 @@ class LeannBuilder:
                         index.add(1, faiss.swig_ptr(embeddings[i : i + 1]))
                 else:
                     index.add(embeddings.shape[0], faiss.swig_ptr(embeddings))
-                faiss.write_index(index, str(index_file))
+                write_faiss_index(faiss, index, index_file)
             finally:
                 if server_started and server_manager is not None:
                     server_manager.stop_server()

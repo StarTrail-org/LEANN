@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 import numpy as np
+from leann.faiss_io import read_faiss_index, write_faiss_index
 from leann.interface import (
     LeannBackendBuilderInterface,
     LeannBackendFactoryInterface,
@@ -105,7 +106,7 @@ class HNSWBuilder(LeannBackendBuilderInterface):
         finally:
             faiss.omp_set_num_threads(omp_threads)
         index_file = index_dir / f"{index_prefix}.index"
-        faiss.write_index(index, str(index_file))
+        write_faiss_index(faiss, index, index_file)
 
         # Persist ID map so searcher can map FAISS integer labels back to passage IDs
         try:
@@ -176,7 +177,7 @@ class HNSWSearcher(BaseSearcher):
             self.is_pruned
         )  # In C++ code, it's called is_recompute, but it's only for loading IIUC.
 
-        self._index = faiss.read_index(str(index_file), faiss.IO_FLAG_MMAP, hnsw_config)
+        self._index = read_faiss_index(faiss, index_file, faiss.IO_FLAG_MMAP, hnsw_config)
 
         # Load ID map if available
         self._id_map: list[str] = []
