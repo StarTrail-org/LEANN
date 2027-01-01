@@ -1272,7 +1272,7 @@ def _render_workspace_styles() -> None:
             --secondary-background-color: #ffffff;
             --primary-color: #087f8c;
         }
-        [data-testid="stMain"] {
+        [data-testid="stMainBlockContainer"] {
             color-scheme: light;
             color: var(--leann-ink);
             --text-color: #14213d;
@@ -1280,60 +1280,108 @@ def _render_workspace_styles() -> None:
             --secondary-background-color: #ffffff;
             --primary-color: #087f8c;
         }
-        [data-testid="stMain"] [data-testid="stMarkdownContainer"],
-        [data-testid="stMain"] [data-testid="stWidgetLabel"] p,
-        [data-testid="stMain"] [data-testid="stRadio"] label,
-        [data-testid="stMain"] [data-testid="stRadio"] label p {
-            color: var(--leann-ink);
+        [data-testid="stMainBlockContainer"] h1,
+        [data-testid="stMainBlockContainer"] h2,
+        [data-testid="stMainBlockContainer"] h3,
+        [data-testid="stMainBlockContainer"] h4,
+        [data-testid="stMainBlockContainer"] p,
+        [data-testid="stMainBlockContainer"] label,
+        [data-testid="stMainBlockContainer"] label span,
+        [data-testid="stMainBlockContainer"] [data-testid="stMarkdownContainer"],
+        [data-testid="stMainBlockContainer"] [data-testid="stWidgetLabel"],
+        [data-testid="stMainBlockContainer"] [data-testid="stWidgetLabel"] span,
+        [data-testid="stMainBlockContainer"] [data-testid="stRadio"] label,
+        [data-testid="stMainBlockContainer"] [data-testid="stRadio"] label span {
+            color: var(--leann-ink) !important;
         }
-        [data-testid="stMain"] [data-testid="stCaptionContainer"],
-        [data-testid="stMain"] [data-testid="stCaptionContainer"] p {
-            color: var(--leann-muted);
+        [data-testid="stMainBlockContainer"] [data-testid="stCaptionContainer"],
+        [data-testid="stMainBlockContainer"] [data-testid="stCaptionContainer"] p,
+        [data-testid="stMainBlockContainer"] [data-testid="stSliderTickBar"],
+        [data-testid="stMainBlockContainer"] [data-testid="stSliderTickBar"] p {
+            color: var(--leann-muted) !important;
         }
-        [data-testid="stMain"] input:not([type="checkbox"]):not([type="radio"]),
-        [data-testid="stMain"] textarea,
-        [data-testid="stMain"] [data-baseweb="select"] > div {
+        [data-testid="stMainBlockContainer"] [data-testid="stSliderThumbValue"] {
+            color: var(--leann-accent) !important;
+        }
+        [data-testid="stMainBlockContainer"] input:not([type="checkbox"]):not([type="radio"]),
+        [data-testid="stMainBlockContainer"] textarea,
+        [data-testid="stMainBlockContainer"] [data-baseweb="select"] > div {
             color: var(--leann-ink);
             background: #ffffff;
             border-color: var(--leann-border);
         }
-        [data-testid="stMain"] input::placeholder,
-        [data-testid="stMain"] textarea::placeholder {
+        [data-testid="stMainBlockContainer"] input::placeholder,
+        [data-testid="stMainBlockContainer"] textarea::placeholder {
             color: #8995a8 !important;
             opacity: 1 !important;
         }
-        [data-testid="stMain"] [data-testid="stFileUploaderDropzone"] {
+        [data-testid="stMainBlockContainer"] [data-testid="stFileUploaderDropzone"] {
             color: var(--leann-ink);
             background: #ffffff;
             border-color: #cbd5e1;
         }
-        [data-testid="stMain"] [data-testid="stFileUploaderDropzone"] p,
-        [data-testid="stMain"] [data-testid="stFileUploaderDropzone"] span {
+        [data-testid="stMainBlockContainer"] [data-testid="stFileUploaderDropzone"] p,
+        [data-testid="stMainBlockContainer"] [data-testid="stFileUploaderDropzone"] span {
             color: var(--leann-muted) !important;
         }
-        [data-testid="stMain"] [data-testid="stFileUploaderDropzone"] button {
+        [data-testid="stMainBlockContainer"] [data-testid="stFileUploaderDropzone"] button {
             color: var(--leann-ink) !important;
             background: #ffffff !important;
             border-color: var(--leann-border) !important;
         }
-        [data-testid="stMain"] [data-testid="stExpander"] {
+        [data-testid="stMainBlockContainer"] [data-testid="stExpander"] {
             background: #ffffff;
             border-color: var(--leann-border);
         }
-        [data-testid="stMain"] [data-testid="stExpander"] details > summary,
-        [data-testid="stMain"] [data-testid="stExpander"] details > summary p {
+        [data-testid="stMainBlockContainer"] [data-testid="stExpander"] details > summary,
+        [data-testid="stMainBlockContainer"] [data-testid="stExpander"] details > summary p {
             color: var(--leann-ink);
             background: #ffffff;
         }
-        [data-testid="stMain"] .stButton > button:not([kind="primary"]) {
+        [data-testid="stMainBlockContainer"] [data-testid="stChatMessage"] {
+            color: var(--leann-ink);
+            background: #ffffff;
+            border: 1px solid var(--leann-border);
+            border-radius: 14px;
+        }
+        [data-testid="stMainBlockContainer"] [data-testid="stChatMessage"] p,
+        [data-testid="stMainBlockContainer"] [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] {
+            color: var(--leann-ink) !important;
+        }
+        [data-testid="stMainBlockContainer"] .stButton > button:not([kind="primary"]) {
             color: var(--leann-ink);
             background: #ffffff;
             border-color: var(--leann-border);
         }
-        [data-testid="stMain"] .stButton > button[kind="primary"] {
+        [data-testid="stMainBlockContainer"] .stButton > button[kind="primary"] {
             color: #ffffff;
             background: #087f8c;
             border-color: #087f8c;
+        }
+        [data-testid="stBottom"] > div {
+            background: #f5f7fb;
+        }
+        [data-testid="stBottomBlockContainer"] {
+            background: #f5f7fb;
+        }
+        [data-testid="stBottomBlockContainer"] [data-testid="stChatInput"] {
+            background: #ffffff !important;
+            border: 1px solid var(--leann-border) !important;
+        }
+        [data-testid="stBottomBlockContainer"] [data-testid="stChatInput"] div {
+            background: transparent !important;
+        }
+        [data-testid="stBottomBlockContainer"] [data-testid="stChatInputTextArea"] {
+            color: var(--leann-ink) !important;
+            background: #ffffff !important;
+        }
+        [data-testid="stBottomBlockContainer"] [data-testid="stChatInputTextArea"]::placeholder {
+            color: #8995a8 !important;
+            opacity: 1 !important;
+        }
+        [data-testid="stBottomBlockContainer"] [data-testid="stChatInputSubmitButton"] {
+            color: var(--leann-accent) !important;
+            background: #e8f4f3 !important;
         }
         [data-testid="stHeader"] {
             background: transparent;
