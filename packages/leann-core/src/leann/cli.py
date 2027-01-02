@@ -21,6 +21,7 @@ from tqdm import tqdm
 
 from .api import Fts5BM25Index, LeannBuilder, LeannChat, LeannSearcher
 from .chat import ChatError
+from .chunking_utils import split_into_sentences
 from .embedding_server_manager import EmbeddingServerManager
 from .index_offsets import load_offset_map
 from .interactive_utils import create_cli_session
@@ -367,7 +368,11 @@ class LeannCLI:
 
         # Default parser for documents
         self.node_parser = SentenceSplitter(
-            chunk_size=256, chunk_overlap=128, separator=" ", paragraph_separator="\n\n"
+            chunk_size=256,
+            chunk_overlap=128,
+            separator=" ",
+            paragraph_separator="\n\n",
+            chunking_tokenizer_fn=split_into_sentences,
         )
 
         # Code-optimized parser
@@ -376,6 +381,7 @@ class LeannCLI:
             chunk_overlap=50,  # Less overlap to preserve function boundaries
             separator="\n",  # Split by lines for code
             paragraph_separator="\n\n",  # Preserve logical code blocks
+            chunking_tokenizer_fn=split_into_sentences,
         )
 
     def get_index_path(self, index_name: str) -> str:
@@ -2943,12 +2949,14 @@ Examples:
             chunk_overlap=doc_chunk_overlap,
             separator=" ",
             paragraph_separator="\n\n",
+            chunking_tokenizer_fn=split_into_sentences,
         )
         self.code_parser = SentenceSplitter(
             chunk_size=code_chunk_size,
             chunk_overlap=code_chunk_overlap,
             separator="\n",
             paragraph_separator="\n\n",
+            chunking_tokenizer_fn=split_into_sentences,
         )
         build_config = self._build_config_from_args(
             args,

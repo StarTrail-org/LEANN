@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from llama_index.core.node_parser import SentenceSplitter
+from llama_index.core.node_parser.text.utils import split_by_sentence_tokenizer_internal
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,17 @@ CHUNK_TOKEN_BUDGET_RATIO = 0.7
 def cap_chunk_size(chunk_size: int, model_token_limit: int) -> int:
     """Cap a SentenceSplitter chunk size (tiktoken tokens) so chunks fit the embedding model."""
     return min(chunk_size, max(1, int(model_token_limit * CHUNK_TOKEN_BUDGET_RATIO)))
+
+
+def split_into_sentences(text: str) -> list[str]:
+    """Split text into the same sentences as SentenceSplitter does by default.
+
+    The default also loads nltk's stopwords, which it does not use. nltk refuses to read them
+    from an environment that uv or conda hard-linked (nltk/nltk#4034) or that is group-writable.
+    """
+    from nltk.tokenize import PunktSentenceTokenizer
+
+    return split_by_sentence_tokenizer_internal(text, PunktSentenceTokenizer())
 
 
 def estimate_token_count(text: str) -> int:
@@ -416,6 +428,7 @@ def create_traditional_chunks(
         chunk_overlap=chunk_overlap,
         separator=" ",
         paragraph_separator="\n\n",
+        chunking_tokenizer_fn=split_into_sentences,
     )
 
     result = []
