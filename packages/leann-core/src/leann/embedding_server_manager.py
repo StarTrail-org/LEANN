@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Optional
 
@@ -100,17 +101,23 @@ def _is_colab_environment() -> bool:
     return "COLAB_GPU" in os.environ or "COLAB_TPU" in os.environ
 
 
-def _get_available_port(start_port: int = 5557) -> int:
-    """Get an available port starting from start_port."""
-    port = start_port
-    while port < start_port + 100:  # Try up to 100 ports
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.bind(("localhost", port))
-                return port
-        except OSError:
-            port += 1
-    raise RuntimeError(f"No available ports found in range {start_port}-{start_port + 100}")
+@contextlib.contextmanager
+def _reserve_startup_port(start_port: int) -> Iterator[Optional[int]]:
+    """Keep other LEANN launches off this port until the child has bound TCP."""
+    for port in range(start_port, min(start_port + 100, 65536)):
+        # The child needs TCP free while it imports the backend and loads the index.
+        # Use the corresponding loopback UDP port as a cross-process reservation.
+        # It carries no traffic and closes even if the launcher exits unexpectedly.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as reservation:
+            try:
+                reservation.bind(("127.0.0.1", port))
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                    probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            yield port
+            return
+    yield None
 
 
 def _check_port(port: int) -> bool:
@@ -275,9 +282,11 @@ class EmbeddingServerManager:
             logger.info("Existing server configuration differs; restarting embedding server")
             self.stop_server()
 
-        # Reuse an already-running daemon from registry if possible.
-        if use_daemon and not _is_colab_environment():
-            with self._registry_lock(config_signature):
+        colab = _is_colab_environment()
+        register = use_daemon and not colab
+        lock = self._registry_lock(config_signature) if register else contextlib.nullcontext()
+        with lock:
+            if register:
                 adopted = self._adopt_registered_server(config_signature)
                 if adopted is not None:
                     self.server_process = None
@@ -286,36 +295,12 @@ class EmbeddingServerManager:
                     self._daemon_mode = True
                     return True, adopted
 
-        # For Colab environment, use a different strategy
-        if _is_colab_environment():
-            logger.info("Detected Colab environment, using alternative startup strategy")
-            return self._start_server_colab(
-                port,
-                model_name,
-                embedding_mode,
-                config_signature=config_signature,
-                provider_options=provider_options,
-                **kwargs,
-            )
-
-        # Always pick a fresh available port
-        try:
-            actual_port = _get_available_port(port)
-        except RuntimeError:
-            logger.error("No available ports found")
-            return False, port
-
-        # Start a new server (guarded by lock in daemon mode to avoid race).
-        if use_daemon and not _is_colab_environment():
-            with self._registry_lock(config_signature):
-                adopted = self._adopt_registered_server(config_signature)
-                if adopted is not None:
-                    self.server_process = None
-                    self.server_port = adopted
-                    self._server_config = config_signature
-                    self._daemon_mode = True
-                    return True, adopted
-                started, actual_port = self._start_new_server(
+            with _reserve_startup_port(port) as actual_port:
+                if actual_port is None:
+                    logger.error("No available ports found")
+                    return False, port
+                launch = self._start_server_colab if colab else self._start_new_server
+                started, ready_port = launch(
                     actual_port,
                     model_name,
                     embedding_mode,
@@ -323,26 +308,15 @@ class EmbeddingServerManager:
                     config_signature=config_signature,
                     **kwargs,
                 )
-                if started:
-                    self._daemon_mode = True
+            if started:
+                self._daemon_mode = register
+                if register:
                     self._registry_path = self._write_registry_record(
-                        port=actual_port,
+                        port=ready_port,
                         config_signature=config_signature,
                         daemon_ttl_seconds=daemon_ttl_seconds,
                     )
-                return started, actual_port
-
-        started, actual_port = self._start_new_server(
-            actual_port,
-            model_name,
-            embedding_mode,
-            provider_options=provider_options,
-            config_signature=config_signature,
-            **kwargs,
-        )
-        if started:
-            self._daemon_mode = False
-        return started, actual_port
+            return started, ready_port
 
     def _build_config_signature(
         self,
@@ -377,27 +351,20 @@ class EmbeddingServerManager:
         **kwargs,
     ) -> tuple[bool, int]:
         """Start server with Colab-specific configuration."""
-        # Try to find an available port
-        try:
-            actual_port = _get_available_port(port)
-        except RuntimeError:
-            logger.error("No available ports found")
-            return False, port
-
-        logger.info(f"Starting server on port {actual_port} for Colab environment")
+        logger.info(f"Starting server on port {port} for Colab environment")
 
         # Use a simpler startup strategy for Colab
-        command = self._build_server_command(actual_port, model_name, embedding_mode, **kwargs)
+        command = self._build_server_command(port, model_name, embedding_mode, **kwargs)
 
         try:
             # In Colab, we'll use a more direct approach
             self._launch_server_process_colab(
                 command,
-                actual_port,
+                port,
                 provider_options=provider_options,
                 config_signature=config_signature,
             )
-            started, ready_port = self._wait_for_server_ready_colab(actual_port)
+            started, ready_port = self._wait_for_server_ready_colab(port)
             if started:
                 self._server_config = config_signature or {
                     "model_name": model_name,
@@ -408,7 +375,7 @@ class EmbeddingServerManager:
             return started, ready_port
         except Exception as e:
             logger.error(f"Failed to start embedding server in Colab: {e}")
-            return False, actual_port
+            return False, port
 
     # Note: No compatibility check needed; manager is per-searcher and configs are stable per instance
 
@@ -586,13 +553,13 @@ class EmbeddingServerManager:
         """Wait for the server to be ready."""
         max_wait, wait_interval = 120, 0.5
         for _ in range(int(max_wait / wait_interval)):
-            if _check_port(port):
-                logger.info("Embedding server is ready!")
-                return True, port
-
             if self.server_process and self.server_process.poll() is not None:
                 logger.error("Server terminated during startup.")
                 return False, port
+
+            if _check_port(port):
+                logger.info("Embedding server is ready!")
+                return True, port
 
             time.sleep(wait_interval)
 
@@ -735,10 +702,6 @@ class EmbeddingServerManager:
         max_wait, wait_interval = 30, 0.5  # Shorter timeout for Colab
 
         for _ in range(int(max_wait / wait_interval)):
-            if _check_port(port):
-                logger.info("Colab embedding server is ready!")
-                return True, port
-
             if self.server_process and self.server_process.poll() is not None:
                 # Check for error output
                 stdout, stderr = self.server_process.communicate()
@@ -746,6 +709,10 @@ class EmbeddingServerManager:
                 logger.error(f"stdout: {stdout}")
                 logger.error(f"stderr: {stderr}")
                 return False, port
+
+            if _check_port(port):
+                logger.info("Colab embedding server is ready!")
+                return True, port
 
             time.sleep(wait_interval)
 
