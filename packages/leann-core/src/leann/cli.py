@@ -2158,7 +2158,9 @@ Examples:
             resolved_key = resolve_openai_api_key(args.embedding_api_key)
             if resolved_key:
                 opts["api_key"] = resolved_key
-        if args.query_prompt_template:
+        # An explicit empty query prefix keeps a document-only template off queries.
+        # Omitting the flag shares the embedding template with queries.
+        if args.query_prompt_template is not None:
             if args.embedding_prompt_template:
                 opts["build_prompt_template"] = args.embedding_prompt_template
             opts["query_prompt_template"] = args.query_prompt_template
