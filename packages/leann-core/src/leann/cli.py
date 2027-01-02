@@ -3663,23 +3663,26 @@ Examples:
                 saved_fd = None
 
         try:
-            searcher = LeannSearcher(
-                index_path=index_path,
-                enable_warmup=args.enable_warmup,
-                recompute_embeddings=args.recompute_embeddings,
-                use_daemon=args.use_daemon,
-                daemon_ttl_seconds=args.daemon_ttl,
-            )
-            results = searcher.search(
-                query,
-                top_k=args.top_k,
-                complexity=args.complexity,
-                beam_width=args.beam_width,
-                prune_ratio=args.prune_ratio,
-                pruning_strategy=args.pruning_strategy,
-                provider_options=provider_options if provider_options else None,
-                metadata_filters=metadata_filters,
-            )
+            # Quiet mode points Python's stdout at a duplicate of the original fd.
+            # Redirect it too, so backend diagnostics cannot precede the JSON array.
+            with contextlib.redirect_stdout(sys.stderr) if json_mode else contextlib.nullcontext():
+                searcher = LeannSearcher(
+                    index_path=index_path,
+                    enable_warmup=args.enable_warmup,
+                    recompute_embeddings=args.recompute_embeddings,
+                    use_daemon=args.use_daemon,
+                    daemon_ttl_seconds=args.daemon_ttl,
+                )
+                results = searcher.search(
+                    query,
+                    top_k=args.top_k,
+                    complexity=args.complexity,
+                    beam_width=args.beam_width,
+                    prune_ratio=args.prune_ratio,
+                    pruning_strategy=args.pruning_strategy,
+                    provider_options=provider_options if provider_options else None,
+                    metadata_filters=metadata_filters,
+                )
         finally:
             if saved_fd is not None:
                 sys.stdout.flush()
