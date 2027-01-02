@@ -72,3 +72,23 @@ def test_explicit_num_predict_wins_over_max_tokens():
     payload = _sent_payload("llama3:8b", max_tokens=64, num_predict=8)
 
     assert payload["options"] == {"num_predict": 8}
+
+
+@pytest.mark.parametrize(
+    "kwargs, expected", [({}, (10, 600)), ({"timeout": None}, (10, 600)), ({"timeout": 5}, 5)]
+)
+def test_chat_request_has_a_timeout(kwargs, expected):
+    # requests waits forever by default, so a stalled server would hang `leann ask`.
+    from leann.chat import OllamaChat
+
+    with (
+        patch("requests.get"),
+        patch("leann.chat.validate_model_and_suggest", return_value=None),
+        patch("requests.post") as mock_post,
+    ):
+        mock_post.return_value.text = json.dumps({"response": "ok", "done": True})
+        llm = OllamaChat(model="llama3:8b", host="http://ollama.invalid")
+        llm.ask("hi", **kwargs)
+
+    assert mock_post.call_args.kwargs["timeout"] == expected
+    assert "timeout" not in json.loads(mock_post.call_args.kwargs["data"])["options"]
