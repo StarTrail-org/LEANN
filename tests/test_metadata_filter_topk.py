@@ -1,5 +1,6 @@
 """Metadata filters must not shrink the result set below top_k when matches exist."""
 
+import json
 from unittest.mock import Mock
 
 import numpy as np
@@ -85,3 +86,17 @@ def test_widening_is_capped_at_the_passage_count(searcher):
     searcher.search("q", top_k=10, metadata_filters={"group": {"==": "keep"}})
 
     assert _candidate_sizes(searcher) == [10, N_DOCS]
+
+
+@pytest.mark.parametrize(
+    "top_k, group", [(3, "keep"), (10, "keep"), (3, "nope"), (3, "skip"), (30, "keep")]
+)
+def test_query_log_records_requested_count_and_returned_hits(searcher, tmp_path, top_k, group):
+    path = tmp_path / "queries.jsonl"
+    searcher._query_log_path = str(path)
+    results = searcher.search("q", top_k=top_k, metadata_filters={"group": {"==": group}})
+
+    (entry,) = path.read_text(encoding="utf-8").splitlines()
+    record = json.loads(entry)
+    assert record["top_k"] == top_k
+    assert record["results"] == [{"id": hit.id, "score": hit.score} for hit in results]
