@@ -174,6 +174,72 @@ def test_incremental_build_adds_only_new_files(tmp_path):
     assert "Second" in results[0].text or "document" in results[0].text
 
 
+def test_incremental_build_without_index_name(tmp_path, monkeypatch):
+    """Without a name the index is named after the directory, for later updates too."""
+    import asyncio
+    import json
+
+    from leann.cli import LeannCLI
+
+    project_dir = tmp_path / "my_project"
+    docs_dir = project_dir / "docs"
+    docs_dir.mkdir(parents=True)
+    new_file = docs_dir / "new.txt"
+    new_file.write_text("Added after the first build.", encoding="utf-8")
+    monkeypatch.chdir(project_dir)
+
+    cli = LeannCLI()
+    index_path = cli.get_index_path("my_project")
+    meta_path = cli.indexes_dir / "my_project" / "documents.leann.meta.json"
+    meta_path.parent.mkdir(parents=True)
+    args = cli.create_parser().parse_args(["build", "--docs", str(docs_dir)])
+    meta_path.write_text(
+        json.dumps(
+            {
+                "backend_name": "hnsw",
+                "embedding_model": args.embedding_model,
+                "embedding_mode": args.embedding_mode,
+                "backend_kwargs": {"is_compact": False, "is_recompute": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    class FakeSynchronizer:
+        def detect_changes(self):
+            return {str(new_file.resolve())}, set(), set()
+
+        def commit(self):
+            pass
+
+    added: list[str] = []
+    updated: list[str] = []
+
+    class RecordingBuilder:
+        def __init__(self, **_kwargs):
+            pass
+
+        def add_text(self, text, metadata=None):
+            added.append(text)
+
+        def update_index(self, path, **_kwargs):
+            updated.append(path)
+
+    chunk = {
+        "text": "Added after the first build.",
+        "metadata": {"file_path": str(new_file.resolve())},
+    }
+    monkeypatch.setattr(cli, "_build_synchronizers", lambda *_a, **_k: [FakeSynchronizer()])
+    monkeypatch.setattr(cli, "load_documents", lambda *_a, **_k: [chunk])
+    monkeypatch.setattr(cli, "register_project_dir", lambda: None)
+    monkeypatch.setattr("leann.cli.LeannBuilder", RecordingBuilder)
+
+    asyncio.run(cli.build_index(args))
+
+    assert added == ["Added after the first build."]
+    assert updated == [index_path]
+
+
 @pytest.mark.skipif(
     os.environ.get("CI") == "true",
     reason="Skip in CI to avoid embedding/model load",

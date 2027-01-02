@@ -2888,6 +2888,7 @@ Examples:
             index_name = args.index_name
         else:
             index_name = Path.cwd().name
+            args.index_name = index_name  # the incremental update helpers read it from args
             print(f"Using current directory name as index: '{index_name}'")
 
         index_dir = self.indexes_dir / index_name
