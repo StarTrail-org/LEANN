@@ -1109,8 +1109,8 @@ Examples:
         return parser
 
     def register_project_dir(self):
-        """Register current project directory in global registry"""
-        register_project_directory()
+        """Register the project directory that holds self.indexes_dir in global registry"""
+        register_project_directory(self.indexes_dir.parent.parent)
 
     def _build_gitignore_parser(self, docs_dir: str, announce: bool = True):
         """Build a matcher that applies every .gitignore under docs_dir the way git does."""
@@ -1138,7 +1138,9 @@ Examples:
 
         def matches(file_path) -> bool:
             path = Path(file_path)
-            if use_essential_patterns and any(part in essential_patterns for part in path.parts):
+            # Only names below the root count: --docs can itself point inside node_modules.
+            parts = path.relative_to(root).parts if path.is_relative_to(root) else path.parts
+            if use_essential_patterns and any(part in essential_patterns for part in parts):
                 return True
             ignored, rules = scope(path.parent)
             return ignored or handle_negation(path.as_posix(), rules)
@@ -3332,6 +3334,11 @@ Examples:
         only re-indexes added/changed/removed files). Pass --force to do a full
         rebuild from scratch.
         """
+        resolved = self._resolve_index_for_watch(args.index_name)
+        if not resolved:
+            return
+        # The index can be in another registered project; build_index() must write there.
+        self.indexes_dir = resolved["index_dir"].parent
         build_args_list = self._reconstruct_build_args(
             args.index_name, force=getattr(args, "force", False), verbose=True
         )
@@ -3508,6 +3515,9 @@ Examples:
                 f"Run 'leann build {index_name} --docs <dir>' first."
             )
             return
+
+        # The index can be in another registered project; build_index() must write there.
+        self.indexes_dir = index_dir.parent
 
         dry_run = getattr(args, "dry_run", False)
         once = getattr(args, "once", False)

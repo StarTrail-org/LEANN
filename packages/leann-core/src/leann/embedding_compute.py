@@ -649,7 +649,6 @@ def compute_embeddings_sentence_transformers(
         batch_size = _resolve_adaptive_batch_size(device, model_name)
 
     trust_remote_code = _resolve_trust_remote_code()
-    _assert_remote_code_available(model_name, trust_remote_code)
 
     # Create cache key
     cache_key = (
@@ -668,6 +667,8 @@ def compute_embeddings_sentence_transformers(
         logger.info(f"Using cached optimized model: {model_name}")
         model = cast(_SentenceTransformerLike, _model_cache[cache_key])
     else:
+        # Reads the config from the Hugging Face Hub, so only check on a cache miss.
+        _assert_remote_code_available(model_name, trust_remote_code)
         logger.info(f"Loading and caching optimized SentenceTransformer model: {model_name}")
         from sentence_transformers import SentenceTransformer
 
@@ -1153,12 +1154,12 @@ def compute_embeddings_mlx(
         # Get embeddings for the batch
         embeddings = model(input_ids)
 
-        # Mean pooling for each sequence in the batch
-        pooled = embeddings.mean(axis=1)  # Shape: (batch_size, hidden_size)
-
         # Convert batch embeddings to numpy
-        for j in range(len(batch_chunks)):
-            pooled_list = pooled[j].tolist()  # Convert to list
+        for j, token_ids in enumerate(batch_token_ids):
+            # Mean pooling over the sequence's own tokens, so that a chunk's vector does
+            # not depend on how much padding the rest of its batch required
+            pooled = embeddings[j, : max(len(token_ids), 1)].mean(axis=0)
+            pooled_list = pooled.tolist()  # Convert to list
             pooled_numpy = np.array(pooled_list, dtype=np.float32)
             all_embeddings.append(pooled_numpy)
 
