@@ -214,6 +214,33 @@ def test_fts5_bm25_search_is_safe_across_threads(tmp_path):
     assert not errors, f"cross-thread search raised: {errors[:1]}"
 
 
+def test_concurrent_first_search_builds_missing_bm25_index_once(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setitem(BACKEND_REGISTRY, "bm25-test", Mock())
+    path = str(tmp_path / "docs.leann")
+    builder = LeannBuilder(backend_name="bm25-test", dimensions=2)
+    builder.add_text("coral reefs")
+    builder.build_index_from_arrays(path, ["reef"], np.zeros((1, 2), dtype=np.float32))
+
+    with LeannSearcher(path, enable_warmup=False, recompute_embeddings=False) as searcher:
+        (tmp_path / searcher.meta_data["bm25_db"]).unlink()
+        initialize = Mock(wraps=searcher._init_bm25)
+        monkeypatch.setattr(searcher, "_init_bm25", initialize)
+        start = threading.Barrier(4, timeout=10)
+
+        def search():
+            start.wait()
+            hits = searcher.search("coral", top_k=1, vector_weight=0.0)
+            return [hit.id for hit in hits]
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = [pool.submit(search) for _ in range(4)]
+            assert [result.result() for result in results] == [["reef"]] * 4
+        initialize.assert_called_once_with()
+
+
 def test_searcher_cleanup_closes_bm25_connection(tmp_path, monkeypatch):
     monkeypatch.setitem(BACKEND_REGISTRY, "bm25-test", Mock())
     path = str(tmp_path / "docs.leann")
