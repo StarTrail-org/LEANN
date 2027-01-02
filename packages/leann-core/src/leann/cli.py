@@ -16,10 +16,12 @@ from typing import Any, Optional, Union
 
 from llama_index.core import SimpleDirectoryReader
 from llama_index.core.node_parser import SentenceSplitter
+from llama_index.core.readers.file.base import default_file_metadata_func
 from tqdm import tqdm
 
 from .api import Fts5BM25Index, LeannBuilder, LeannChat, LeannSearcher
 from .chat import ChatError
+from .chunking_utils import split_into_sentences
 from .embedding_server_manager import EmbeddingServerManager
 from .index_offsets import load_offset_map
 from .interactive_utils import create_cli_session
@@ -113,6 +115,16 @@ class _CaseInsensitiveExtensions(frozenset):
 TEXT_FILE_EXTRACTOR = _build_text_file_extractor()
 
 
+def _overlap_covers(previous: str, chunk: str, first_line: str) -> bool:
+    """Whether chunk's first line is overlap, so that the previous chunk holds all of it.
+
+    A line can also be cut because it did not fit the previous chunk. The rest of it is then
+    in no other chunk.
+    """
+    start = previous.rfind(first_line)
+    return start >= 0 and chunk.startswith(previous[start:])
+
+
 def _non_negative_int(value: str) -> int:
     parsed_value = int(value)
     if parsed_value < 0:
@@ -189,6 +201,11 @@ def _app_index_files(index_dir: Path, file_base: str) -> list[Path]:
     <file_base>.* glob would also catch another index's or the user's own files."""
     stem_files = [index_dir / f"{file_base}{suffix}" for suffix in _STEM_FILE_SUFFIXES]
     return [*index_dir.glob(f"{file_base}.leann*"), *(f for f in stem_files if f.is_file())]
+
+
+def _has_indexes_below(index_dir: Path) -> bool:
+    """Whether folders below index_dir hold other indexes, as `team` does for `team/notes`."""
+    return any((path / "documents.leann.meta.json").exists() for path in index_dir.rglob("*"))
 
 
 def _publish_rebuilt_index(staging_dir: Path, index_dir: Path) -> None:
@@ -351,7 +368,11 @@ class LeannCLI:
 
         # Default parser for documents
         self.node_parser = SentenceSplitter(
-            chunk_size=256, chunk_overlap=128, separator=" ", paragraph_separator="\n\n"
+            chunk_size=256,
+            chunk_overlap=128,
+            separator=" ",
+            paragraph_separator="\n\n",
+            chunking_tokenizer_fn=split_into_sentences,
         )
 
         # Code-optimized parser
@@ -360,6 +381,7 @@ class LeannCLI:
             chunk_overlap=50,  # Less overlap to preserve function boundaries
             separator="\n",  # Split by lines for code
             paragraph_separator="\n\n",  # Preserve logical code blocks
+            chunking_tokenizer_fn=split_into_sentences,
         )
 
     def get_index_path(self, index_name: str) -> str:
@@ -424,7 +446,7 @@ Examples:
                 "--embedding-mode",
                 type=str,
                 default="sentence-transformers",
-                choices=["sentence-transformers", "openai", "mlx", "ollama"],
+                choices=["sentence-transformers", "openai", "mlx", "ollama", "gemini"],
                 help="Embedding backend mode (default: sentence-transformers)",
             )
             target_parser.add_argument(
@@ -476,7 +498,7 @@ Examples:
             "--embedding-mode",
             type=str,
             default="sentence-transformers",
-            choices=["sentence-transformers", "openai", "mlx", "ollama"],
+            choices=["sentence-transformers", "openai", "mlx", "ollama", "gemini"],
             help="Embedding backend mode (default: sentence-transformers)",
         )
         build_parser.add_argument(
@@ -1008,7 +1030,7 @@ Examples:
                 "--embedding-mode",
                 type=str,
                 default="sentence-transformers",
-                choices=["sentence-transformers", "openai", "mlx", "ollama"],
+                choices=["sentence-transformers", "openai", "mlx", "ollama", "gemini"],
                 help="Embedding backend",
             )
             p.add_argument("--embedding-host", type=str, default=None, help="Ollama embedding host")
@@ -1109,8 +1131,8 @@ Examples:
         return parser
 
     def register_project_dir(self):
-        """Register current project directory in global registry"""
-        register_project_directory()
+        """Register the project directory that holds self.indexes_dir in global registry"""
+        register_project_directory(self.indexes_dir.parent.parent)
 
     def _build_gitignore_parser(self, docs_dir: str, announce: bool = True):
         """Build a matcher that applies every .gitignore under docs_dir the way git does."""
@@ -1138,7 +1160,9 @@ Examples:
 
         def matches(file_path) -> bool:
             path = Path(file_path)
-            if use_essential_patterns and any(part in essential_patterns for part in path.parts):
+            # Only names below the root count: --docs can itself point inside node_modules.
+            parts = path.relative_to(root).parts if path.is_relative_to(root) else path.parts
+            if use_essential_patterns and any(part in essential_patterns for part in parts):
                 return True
             ignored, rules = scope(path.parent)
             return ignored or handle_negation(path.as_posix(), rules)
@@ -1491,9 +1515,22 @@ Examples:
             if not project_path.exists():
                 continue
 
-            # 1) CLI-format index under .leann/indexes/<name>
-            index_dir = project_path / ".leann" / "indexes" / index_name
-            if index_dir.exists():
+            # 1) CLI-format index under .leann/indexes/<name>. `leann remove` deletes this
+            # directory, so names like "", "../../docs" or "symlink/docs" must not match, nor
+            # `team` if it only holds the indexes `team/notes` and `team/minutes`.
+            indexes_dir = project_path / ".leann" / "indexes"
+            index_dir = Path(os.path.normpath(indexes_dir / index_name))
+            has_meta = (index_dir / "documents.leann.meta.json").exists()
+            if index_name and index_dir == indexes_dir:
+                # `leann build .` puts its index directly into .leann/indexes
+                is_cli_index = has_meta
+            else:
+                is_cli_index = (
+                    index_dir.exists()
+                    and index_dir.parent.resolve().is_relative_to(indexes_dir.resolve())
+                    and (has_meta or not _has_indexes_below(index_dir))
+                )
+            if is_cli_index:
                 is_current = project_path == current_path
                 matches.append(
                     {
@@ -1513,13 +1550,11 @@ Examples:
             # 2a) by file base
             for meta_file in project_path.rglob(f"{index_name}.leann.meta.json"):
                 if meta_file.is_file():
-                    # Skip CLI-built indexes' meta under .leann/indexes
-                    try:
-                        cli_indexes_dir = project_path / ".leann" / "indexes"
-                        if cli_indexes_dir.exists() and cli_indexes_dir in meta_file.parents:
-                            continue
-                    except Exception:
-                        pass
+                    # Skip CLI-built indexes, also those of nested projects: the file base of
+                    # every one of them is `documents`, their name is the directory's.
+                    parts = meta_file.parts
+                    if (".leann", "indexes") in zip(parts, parts[1:]):
+                        continue
                     is_current = project_path == current_path
                     key = (str(project_path), str(meta_file))
                     if key in seen_app_meta:
@@ -1764,7 +1799,16 @@ Examples:
             else:
                 import shutil
 
-                shutil.rmtree(index_dir)
+                if not index_dir.is_symlink() and (
+                    index_dir.parts[-2:] == (".leann", "indexes") or _has_indexes_below(index_dir)
+                ):
+                    # The folders in it are other indexes, like `team/notes` in `team`, or any
+                    # index in .leann/indexes, where `leann build .` puts its files
+                    for path in index_dir.iterdir():
+                        if path.is_file():
+                            path.unlink()
+                else:
+                    shutil.rmtree(index_dir)
 
                 if project_path:
                     print(f"✅ Index '{index_display_name}' removed from {project_path.name}")
@@ -1857,28 +1901,32 @@ Examples:
                     parent_dir = str(file_path_obj.parent)
                     files_by_dir[parent_dir].append(str(file_path_obj))
 
-                # Load files from each parent directory
+                # Load each explicit file independently so one failure does not drop siblings
                 for parent_dir, file_list in files_by_dir.items():
                     print(
                         f"  Loading {len(file_list)} file{'s' if len(file_list) > 1 else ''} from {parent_dir}"
                     )
-                    try:
-                        file_docs = SimpleDirectoryReader(
-                            parent_dir,
-                            input_files=file_list,
-                            file_extractor=text_extractor,
-                            # exclude_hidden only affects directory scans; input_files are explicit
-                            filename_as_id=True,
-                        ).load_data()
-                        for doc in file_docs:
-                            if not doc.metadata.get("source"):
-                                doc.metadata["source"] = doc.metadata.get("file_path", "")
-                        all_documents.extend(file_docs)
+                    loaded_count = 0
+                    for file_path in file_list:
+                        try:
+                            file_docs = SimpleDirectoryReader(
+                                parent_dir,
+                                input_files=[file_path],
+                                file_extractor=text_extractor,
+                                # exclude_hidden only affects directory scans; input_files are explicit
+                                filename_as_id=True,
+                            ).load_data()
+                            for doc in file_docs:
+                                if not doc.metadata.get("source"):
+                                    doc.metadata["source"] = doc.metadata.get("file_path", "")
+                            all_documents.extend(file_docs)
+                            loaded_count += len(file_docs)
+                        except Exception as e:
+                            print(f"    ❌ Warning: Could not load file {file_path}: {e}")
+                    if loaded_count:
                         print(
-                            f"    ✅ Loaded {len(file_docs)} document{'s' if len(file_docs) > 1 else ''}"
+                            f"    ✅ Loaded {loaded_count} document{'s' if loaded_count > 1 else ''}"
                         )
-                    except Exception as e:
-                        print(f"    ❌ Warning: Could not load files from {parent_dir}: {e}")
 
             except Exception as e:
                 print(f"❌ Error processing individual files: {e}")
@@ -1935,7 +1983,10 @@ Examples:
                         # Create a simple document structure
                         from llama_index.core import Document
 
-                        doc = Document(text=text, metadata={"source": str(file_path)})
+                        # The same file name and dates as SimpleDirectoryReader gives other files
+                        metadata = default_file_metadata_func(str(file_path))
+                        metadata["source"] = str(file_path)
+                        doc = Document(text=text, metadata=metadata)
                         documents.append(doc)
                     else:
                         # Fallback to default reader
@@ -2124,15 +2175,21 @@ Examples:
 
                 # Only the text is embedded, so it gets the whole chunk size
                 # (get_nodes_from_documents would reserve room for the metadata).
-                for text in parser.split_text(doc.get_content()):
+                previous = ""
+                for chunk in parser.split_text(doc.get_content()):
+                    text = chunk
                     # For code chunks, trim a partial first line left by overlap
                     # (a valid line starts with digits followed by '|')
                     if is_code_file and text:
-                        first_line = text.split("\n", 1)[0]
-                        if "|" in first_line and not re.match(r"^\s*\d+\|", first_line):
-                            first_nl = text.find("\n")
-                            if first_nl != -1:
-                                text = text[first_nl + 1 :]
+                        first_line, newline, rest = text.partition("\n")
+                        if (
+                            newline
+                            and "|" in first_line
+                            and not re.match(r"^\s*\d+\|", first_line)
+                            and _overlap_covers(previous, chunk, first_line)
+                        ):
+                            text = rest
+                    previous = chunk
                     all_texts.append({"text": text, "metadata": chunk_metadata.copy()})
 
         print(f"Loaded {len(documents)} documents, {len(all_texts)} chunks")
@@ -2156,7 +2213,9 @@ Examples:
             resolved_key = resolve_openai_api_key(args.embedding_api_key)
             if resolved_key:
                 opts["api_key"] = resolved_key
-        if args.query_prompt_template:
+        # An explicit empty query prefix keeps a document-only template off queries.
+        # Omitting the flag shares the embedding template with queries.
+        if args.query_prompt_template is not None:
             if args.embedding_prompt_template:
                 opts["build_prompt_template"] = args.embedding_prompt_template
             opts["query_prompt_template"] = args.query_prompt_template
@@ -2215,15 +2274,27 @@ Examples:
             config["query_prompt_template"] = args.query_prompt_template
         return config
 
-    def _resolve_sync_scope(self, docs_paths: list[str]) -> tuple[list[str], list[str]]:
+    def _resolve_sync_scope(
+        self, docs_paths: list[str], index_dir: Optional[Path] = None
+    ) -> tuple[list[str], list[str]]:
         directories: list[str] = []
         files: list[str] = []
+        missing: list[str] = []
         for path in docs_paths:
             path_obj = Path(path).resolve()
             if path_obj.is_dir():
                 directories.append(str(path_obj))
             elif path_obj.is_file():
                 files.append(str(path_obj))
+            elif not path_obj.exists():
+                missing.append(str(path_obj))
+        if missing and index_dir is not None and (directories or files):
+            # Replaying the same --docs must keep the file-list snapshot even
+            # when its last file disappears. The synchronizer skips absent files
+            # on disk, so it sees both the deletion and a later re-creation.
+            old_dirs, old_files, _, _ = self._load_sync_scope(index_dir)
+            if set(directories) == set(old_dirs) and set(files + missing) == set(old_files):
+                files = old_files
         return sorted(directories), sorted(files)
 
     def _resolve_sync_roots(self, docs_paths: list[str]) -> list[str]:
@@ -2306,9 +2377,11 @@ Examples:
         index_dir: Path,
         file_types: Optional[str] = None,
         include_hidden: bool = False,
+        *,
+        scope_dir: Optional[Path] = None,
     ) -> list[FileSynchronizer]:
         """Create FileSynchronizers for build from docs_paths."""
-        directories, files = self._resolve_sync_scope(docs_paths)
+        directories, files = self._resolve_sync_scope(docs_paths, scope_dir or index_dir)
         include_extensions = self._parse_file_types(file_types)
         return self._create_synchronizers(
             index_dir, directories, files, include_extensions, include_hidden
@@ -2644,8 +2717,10 @@ Examples:
         docs_paths: list[str],
         args,
         build_config: Optional[dict[str, Any]] = None,
+        *,
+        scope_dir: Optional[Path] = None,
     ) -> None:
-        directories, files = self._resolve_sync_scope(docs_paths)
+        directories, files = self._resolve_sync_scope(docs_paths, scope_dir or index_dir)
         self._write_sync_config(
             index_dir,
             directories,
@@ -2878,12 +2953,14 @@ Examples:
             chunk_overlap=doc_chunk_overlap,
             separator=" ",
             paragraph_separator="\n\n",
+            chunking_tokenizer_fn=split_into_sentences,
         )
         self.code_parser = SentenceSplitter(
             chunk_size=code_chunk_size,
             chunk_overlap=code_chunk_overlap,
             separator="\n",
             paragraph_separator="\n\n",
+            chunking_tokenizer_fn=split_into_sentences,
         )
         build_config = self._build_config_from_args(
             args,
@@ -3113,13 +3190,16 @@ Examples:
                     target_index_dir,
                     file_types=args.file_types,
                     include_hidden=args.include_hidden,
+                    scope_dir=index_dir,
                 )
                 if publish_from_staging
                 else synchronizers
             )
             for fs in target_synchronizers:
                 fs.create_snapshot()
-            self._write_sync_config_for_docs(target_index_dir, docs_paths, args, build_config)
+            self._write_sync_config_for_docs(
+                target_index_dir, docs_paths, args, build_config, scope_dir=index_dir
+            )
             if publish_from_staging:
                 _publish_rebuilt_index(target_index_dir, index_dir)
         except Exception:
@@ -3332,6 +3412,11 @@ Examples:
         only re-indexes added/changed/removed files). Pass --force to do a full
         rebuild from scratch.
         """
+        resolved = self._resolve_index_for_watch(args.index_name)
+        if not resolved:
+            return
+        # The index can be in another registered project; build_index() must write there.
+        self.indexes_dir = resolved["index_dir"].parent
         build_args_list = self._reconstruct_build_args(
             args.index_name, force=getattr(args, "force", False), verbose=True
         )
@@ -3509,6 +3594,9 @@ Examples:
             )
             return
 
+        # The index can be in another registered project; build_index() must write there.
+        self.indexes_dir = index_dir.parent
+
         dry_run = getattr(args, "dry_run", False)
         once = getattr(args, "once", False)
         interval = getattr(args, "interval", 5)
@@ -3653,23 +3741,26 @@ Examples:
                 saved_fd = None
 
         try:
-            searcher = LeannSearcher(
-                index_path=index_path,
-                enable_warmup=args.enable_warmup,
-                recompute_embeddings=args.recompute_embeddings,
-                use_daemon=args.use_daemon,
-                daemon_ttl_seconds=args.daemon_ttl,
-            )
-            results = searcher.search(
-                query,
-                top_k=args.top_k,
-                complexity=args.complexity,
-                beam_width=args.beam_width,
-                prune_ratio=args.prune_ratio,
-                pruning_strategy=args.pruning_strategy,
-                provider_options=provider_options if provider_options else None,
-                metadata_filters=metadata_filters,
-            )
+            # Quiet mode points Python's stdout at a duplicate of the original fd.
+            # Redirect it too, so backend diagnostics cannot precede the JSON array.
+            with contextlib.redirect_stdout(sys.stderr) if json_mode else contextlib.nullcontext():
+                searcher = LeannSearcher(
+                    index_path=index_path,
+                    enable_warmup=args.enable_warmup,
+                    recompute_embeddings=args.recompute_embeddings,
+                    use_daemon=args.use_daemon,
+                    daemon_ttl_seconds=args.daemon_ttl,
+                )
+                results = searcher.search(
+                    query,
+                    top_k=args.top_k,
+                    complexity=args.complexity,
+                    beam_width=args.beam_width,
+                    prune_ratio=args.prune_ratio,
+                    pruning_strategy=args.pruning_strategy,
+                    provider_options=provider_options if provider_options else None,
+                    metadata_filters=metadata_filters,
+                )
         finally:
             if saved_fd is not None:
                 sys.stdout.flush()

@@ -30,6 +30,10 @@ from .settings import (
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"
+# With the provider prefix, LiteLLM releases that don't know the model yet can route it too.
+DEFAULT_LITELLM_MODEL = f"openai/{DEFAULT_OPENAI_MODEL}"
+
 
 def check_ollama_models(host: str) -> list[str]:
     """Check available Ollama models and return a list"""
@@ -860,7 +864,7 @@ class OpenAIChat(LLMInterface):
 
     def __init__(
         self,
-        model: str = "gpt-4o",
+        model: str = DEFAULT_OPENAI_MODEL,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
     ):
@@ -932,8 +936,12 @@ class OpenAIChat(LLMInterface):
                 )
 
         # Add other kwargs (excluding thinking_budget as it's handled above)
+        handled = ["max_tokens", "temperature", "thinking_budget"]
+        if self.model == DEFAULT_OPENAI_MODEL and kwargs.get("reasoning_effort") != "none":
+            # The default model takes top_p only with reasoning off
+            handled.append("top_p")
         for k, v in kwargs.items():
-            if k not in ["max_tokens", "temperature", "thinking_budget"]:
+            if k not in handled:
                 params[k] = v
 
         logger.info(f"Sending request to OpenAI with model {self.model}")
@@ -1225,7 +1233,7 @@ class LiteLLMChat(LLMInterface):
     LiteLLM routes to the right provider based on the model string's prefix,
     so a single interface covers OpenAI, Anthropic, Gemini, Bedrock, Vertex,
     Azure, Groq, OpenRouter, and many more:
-        - ``gpt-4o`` -> OpenAI
+        - ``openai/gpt-6-luna`` -> OpenAI
         - ``anthropic/claude-haiku-4-5`` -> Anthropic
         - ``gemini/gemini-3.5-flash-lite`` -> Google Gemini
         - ``openrouter/meta-llama/llama-3.1-70b-instruct`` -> OpenRouter
@@ -1239,7 +1247,7 @@ class LiteLLMChat(LLMInterface):
 
     def __init__(
         self,
-        model: str = "gpt-4o",
+        model: str = DEFAULT_LITELLM_MODEL,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
     ):
@@ -1267,12 +1275,25 @@ class LiteLLMChat(LLMInterface):
         params: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
-            "temperature": kwargs.get("temperature", 0.7),
-            "max_tokens": kwargs.get("max_tokens", 1000),
             # Silently drop kwargs a given provider doesn't accept so the same
             # config works across OpenAI, Anthropic, Gemini, Bedrock, etc.
             "drop_params": True,
         }
+
+        # The default model reasons: its token limit also counts reasoning (#542), so there is
+        # no default limit, and it takes temperature and top_p only with reasoning off.
+        # LiteLLM releases that know the model handle its parameters, older ones need help.
+        is_default_model = self.model == DEFAULT_LITELLM_MODEL
+        takes_sampling = not is_default_model or kwargs.get("reasoning_effort") == "none"
+        if is_default_model:
+            params["allowed_openai_params"] = ["reasoning_effort"]
+            if "max_tokens" in kwargs:
+                params["max_completion_tokens"] = kwargs["max_tokens"]
+            if "temperature" in kwargs and takes_sampling:
+                params["temperature"] = kwargs["temperature"]
+        else:
+            params["temperature"] = kwargs.get("temperature", 0.7)
+            params["max_tokens"] = kwargs.get("max_tokens", 1000)
 
         # Only forward credentials/endpoint when explicitly set; otherwise let
         # LiteLLM fall back to the provider's own environment variables.
@@ -1288,7 +1309,7 @@ class LiteLLMChat(LLMInterface):
         thinking_budget = kwargs.get("thinking_budget")
         if thinking_budget in ("low", "medium", "high"):
             try:
-                supports_reasoning = litellm.supports_reasoning(self.model)
+                supports_reasoning = is_default_model or litellm.supports_reasoning(self.model)
             except Exception:
                 supports_reasoning = False
             if supports_reasoning:
@@ -1301,7 +1322,7 @@ class LiteLLMChat(LLMInterface):
                     self.model,
                 )
 
-        if "top_p" in kwargs:
+        if "top_p" in kwargs and takes_sampling:
             params["top_p"] = kwargs["top_p"]
 
         # Forward any remaining explicit kwargs (already-handled keys excluded).
@@ -1347,7 +1368,7 @@ def get_llm(llm_config: Optional[dict[str, Any]] = None) -> LLMInterface:
     if llm_config is None:
         llm_config = {
             "type": "openai",
-            "model": "gpt-4o",
+            "model": DEFAULT_OPENAI_MODEL,
             "api_key": os.getenv("OPENAI_API_KEY"),
         }
 
@@ -1368,7 +1389,7 @@ def get_llm(llm_config: Optional[dict[str, Any]] = None) -> LLMInterface:
         )
     elif llm_type == "openai":
         return OpenAIChat(
-            model=model or "gpt-4o",
+            model=model or DEFAULT_OPENAI_MODEL,
             api_key=llm_config.get("api_key"),
             base_url=llm_config.get("base_url"),
         )
@@ -1405,7 +1426,7 @@ def get_llm(llm_config: Optional[dict[str, Any]] = None) -> LLMInterface:
         )
     elif llm_type == "litellm":
         return LiteLLMChat(
-            model=model or "gpt-4o",
+            model=model or DEFAULT_LITELLM_MODEL,
             api_key=llm_config.get("api_key"),
             base_url=llm_config.get("base_url"),
         )

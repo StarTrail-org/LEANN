@@ -79,7 +79,8 @@ metadata_filters = {
 ```
 
 Numeric values stored as strings are ordered numerically (for example,
-`"10" > "2"`). Other strings, including ISO dates, retain lexical ordering.
+`"10" > "2"`). Other strings, including ISO dates and labels with underscores such
+as `"1_12"`, retain lexical ordering.
 
 #### Membership Operators
 - `"in"`: Value is in list

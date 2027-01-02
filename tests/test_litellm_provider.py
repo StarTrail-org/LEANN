@@ -110,7 +110,7 @@ class TestLiteLLMChat:
 
         with patch.dict(os.environ, {}, clear=True):
             chat = LiteLLMChat()
-            assert chat.model == "gpt-4o"
+            assert chat.model == "openai/gpt-6-luna"
             assert chat.api_key is None
             assert chat.base_url is None
 
@@ -197,6 +197,50 @@ class TestLiteLLMChat:
         assert call_kwargs["max_tokens"] == 500
         assert call_kwargs["top_p"] == 0.9
 
+    def test_default_model_gets_only_explicit_limits(self):
+        # The token limit also counts reasoning tokens (#542).
+        from leann.chat import LiteLLMChat
+
+        with (
+            patch("litellm.completion", return_value=_make_response("ok")) as m,
+            patch("litellm.supports_reasoning", return_value=False),
+        ):
+            LiteLLMChat().ask("Hello")
+            LiteLLMChat().ask("Hello", max_tokens=5000, thinking_budget="low")
+
+        default_call, explicit_call = (call.kwargs for call in m.call_args_list)
+        assert "max_tokens" not in default_call
+        assert "temperature" not in default_call
+        assert explicit_call["max_completion_tokens"] == 5000
+        assert "max_tokens" not in explicit_call
+        # LiteLLM releases that don't know the model would drop it.
+        assert explicit_call["reasoning_effort"] == "low"
+        assert explicit_call["allowed_openai_params"] == ["reasoning_effort"]
+
+    def test_default_model_takes_sampling_only_without_reasoning(self):
+        from leann.chat import LiteLLMChat
+
+        sampling = {"temperature": 0.5, "top_p": 0.8}
+        with patch("litellm.completion", return_value=_make_response("ok")) as m:
+            LiteLLMChat().ask("Hello", **sampling)
+            LiteLLMChat().ask("Hello", **sampling, reasoning_effort="none")
+
+        reasoning_call, plain_call = (call.kwargs for call in m.call_args_list)
+        assert not sampling.keys() & reasoning_call.keys()
+        assert sampling.items() <= plain_call.items()
+        assert plain_call["reasoning_effort"] == "none"
+        assert plain_call["allowed_openai_params"] == ["reasoning_effort"]
+
+    @pytest.mark.parametrize("model", ["gpt-4o", "openai/o1-mini", "anthropic/claude-haiku-4-5"])
+    def test_other_models_keep_the_defaults(self, model):
+        from leann.chat import LiteLLMChat
+
+        with patch("litellm.completion", return_value=_make_response("ok")) as m:
+            LiteLLMChat(model=model).ask("Hello")
+
+        assert m.call_args.kwargs["max_tokens"] == 1000
+        assert m.call_args.kwargs["temperature"] == 0.7
+
     def test_ask_maps_thinking_budget_for_reasoning_model(self):
         from leann.chat import LiteLLMChat
 
@@ -244,7 +288,7 @@ class TestGetLLMFactory:
 
         llm = get_llm({"type": "litellm"})
         assert isinstance(llm, LiteLLMChat)
-        assert llm.model == "gpt-4o"
+        assert llm.model == "openai/gpt-6-luna"
 
     def test_get_llm_litellm_custom_model(self):
         from leann.chat import LiteLLMChat, get_llm

@@ -132,8 +132,8 @@ class BaseRAGExample(ABC):
             "--embedding-mode",
             type=str,
             default="sentence-transformers",
-            choices=["sentence-transformers", "openai", "mlx", "ollama"],
-            help="Embedding backend mode (default: sentence-transformers), we provide sentence-transformers, openai, mlx, or ollama",
+            choices=["sentence-transformers", "openai", "mlx", "ollama", "gemini"],
+            help="Embedding backend mode (default: sentence-transformers), we provide sentence-transformers, openai, mlx, ollama, or gemini",
         )
         embedding_group.add_argument(
             "--embedding-host",
@@ -176,7 +176,7 @@ class BaseRAGExample(ABC):
             "--llm-model",
             type=str,
             default=None,
-            help="Model name (default: gpt-4o) e.g., gpt-4o-mini, llama3.2:1b, Qwen/Qwen2.5-1.5B-Instruct",
+            help="Model name (default: gpt-6-luna) e.g., gpt-6.2-sol, llama3.2:1b, Qwen/Qwen2.5-1.5B-Instruct",
         )
         llm_group.add_argument(
             "--llm-host",
@@ -300,13 +300,13 @@ class BaseRAGExample(ABC):
         config = {"type": args.llm}
 
         if args.llm == "openai":
-            config["model"] = args.llm_model or "gpt-4o"
+            config["model"] = args.llm_model or "gpt-6-luna"
             config["base_url"] = resolve_openai_base_url(args.llm_api_base)
             resolved_key = resolve_openai_api_key(args.llm_api_key)
             if resolved_key:
                 config["api_key"] = resolved_key
         elif args.llm == "litellm":
-            config["model"] = args.llm_model or "gpt-4o"
+            config["model"] = args.llm_model or "openai/gpt-6-luna"
             base_url = resolve_litellm_base_url(args.llm_api_base)
             if base_url:
                 config["base_url"] = base_url

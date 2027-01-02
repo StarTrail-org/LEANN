@@ -24,6 +24,7 @@ def _command_passed_to_cli(
     arguments,
     existing_backend=None,
     model="sentence-transformers/all-MiniLM-L6-v2",
+    embedding_options=None,
 ):
     if existing_backend is not None:
         index_dir = base_dir / ".leann" / "indexes" / "my-project"
@@ -34,6 +35,7 @@ def _command_passed_to_cli(
                     "backend_name": existing_backend,
                     "embedding_model": model,
                     "embedding_mode": "sentence-transformers",
+                    "embedding_options": embedding_options,
                 }
             ),
             encoding="utf-8",
@@ -88,3 +90,42 @@ def test_an_index_named_after_the_directory_keeps_its_backend_and_model(tmp_path
     assert command[command.index("build") + 1] == "--docs"
     assert "--backend-name=hnsw" in command
     assert "--embedding-model=facebook/contriever" in command
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize(
+    ("saved", "document", "query"),
+    [
+        ({}, None, None),
+        ({"prompt_template": "shared: "}, "shared: ", "shared: "),
+        (
+            {"build_prompt_template": "--passage ", "query_prompt_template": "ask: "},
+            "--passage ",
+            "ask: ",
+        ),
+        ({"query_prompt_template": "ask: "}, None, "ask: "),
+        ({"build_prompt_template": "doc: "}, "doc: ", None),
+    ],
+)
+def test_build_keeps_the_document_and_query_prefixes(
+    tmp_path, monkeypatch, saved, document, query, force
+):
+    from leann.cli import LeannCLI
+
+    monkeypatch.chdir(tmp_path)
+    command = _command_passed_to_cli(
+        tmp_path,
+        monkeypatch,
+        {"index_name": "my-project", "force": force},
+        existing_backend="ivf",
+        embedding_options={**saved, "api_key": "not-for-the-command-line"},
+    )
+    assert all("not-for-the-command-line" not in arg for arg in command)
+
+    cli = LeannCLI()
+    args = cli.create_parser().parse_args(command[command.index("build") :])
+    assert args.force is force
+    options = cli._build_embedding_options(args)
+    shared = options.get("prompt_template")
+    assert options.get("build_prompt_template", shared) == document
+    assert (options.get("query_prompt_template", shared) or None) == query
