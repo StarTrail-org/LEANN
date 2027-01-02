@@ -2104,6 +2104,7 @@ version = "0.3.9"
 source = { editable = "packages/leann-core" }
 dependencies = [
     { name = "accelerate" },
+    { name = "docx2txt" },
     { name = "gitignore-parser" },
     { name = "huggingface-hub" },
     { name = "llama-index-core" },
@@ -2121,6 +2122,7 @@ dependencies = [
     { name = "pymupdf" },
     { name = "pypdf2" },
     { name = "python-dotenv" },
+    { name = "python-pptx" },
     { name = "pyzmq" },
     { name = "requests" },
     { name = "sentence-transformers" },
@@ -2133,6 +2135,7 @@ dependencies = [
 requires-dist = [
     { name = "accelerate", specifier = ">=0.20.0" },
     { name = "accelerate", marker = "extra == 'colab'", specifier = ">=0.20.0,<1.0.0" },
+    { name = "docx2txt", specifier = ">=0.9" },
     { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.115.0" },
     { name = "gitignore-parser", specifier = ">=0.1.12,<0.1.14" },
     { name = "huggingface-hub", specifier = ">=0.20.0" },
@@ -2152,6 +2155,7 @@ requires-dist = [
     { name = "pymupdf", specifier = ">=1.23.0,<2" },
     { name = "pypdf2", specifier = ">=3.0.0" },
     { name = "python-dotenv", specifier = ">=1.0.0" },
+    { name = "python-pptx", specifier = ">=1.0.0" },
     { name = "pyzmq", specifier = ">=23.0.0" },
     { name = "requests", specifier = ">=2.25.0" },
     { name = "sentence-transformers", specifier = ">=3.0.0" },
@@ -4418,6 +4422,21 @@ wheels = [
 ]
 
 [[package]]
+name = "python-pptx"
+version = "1.0.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "lxml" },
+    { name = "pillow" },
+    { name = "typing-extensions" },
+    { name = "xlsxwriter" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/52/a9/0c0db8d37b2b8a645666f7fd8accea4c6224e013c42b1d5c17c93590cd06/python_pptx-1.0.2.tar.gz", hash = "sha256:479a8af0eaf0f0d76b6f00b0887732874ad2e3188230315290cd1f9dd9cc7095", size = 10109297, upload-time = "2024-08-07T17:33:37.772Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d9/4f/00be2196329ebbff56ce564aa94efb0fbc828d00de250b1980de1a34ab49/python_pptx-1.0.2-py3-none-any.whl", hash = "sha256:160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba", size = 472788, upload-time = "2024-08-07T17:33:28.192Z" },
+]
+
+[[package]]
 name = "pytz"
 version = "2025.2"
 source = { registry = "https://pypi.org/simple" }
@@ -5949,6 +5968,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/79/d9/7cfd5a312760ac4dd8bf0184a6ee9e43c33e47f3dadc303032ce012b8fa3/wrapt-1.17.3-cp314-cp314t-win_amd64.whl", hash = "sha256:73d496de46cd2cdbdbcce4ae4bcdb4afb6a11234a1df9c085249d55166b95116", size = 41334, upload-time = "2025-08-12T05:53:14.178Z" },
     { url = "https://files.pythonhosted.org/packages/46/78/10ad9781128ed2f99dbc474f43283b13fea8ba58723e98844367531c18e9/wrapt-1.17.3-cp314-cp314t-win_arm64.whl", hash = "sha256:f38e60678850c42461d4202739f9bf1e3a737c7ad283638251e79cc49effb6b6", size = 38471, upload-time = "2025-08-12T05:52:57.784Z" },
     { url = "https://files.pythonhosted.org/packages/1f/f6/a933bd70f98e9cf3e08167fc5cd7aaaca49147e48411c0bd5ae701bb2194/wrapt-1.17.3-py3-none-any.whl", hash = "sha256:7171ae35d2c33d326ac19dd8facb1e82e5fd04ef8c6c0e394d7af55a55051c22", size = 23591, upload-time = "2025-08-12T05:53:20.674Z" },
+]
+
+[[package]]
+name = "xlsxwriter"
+version = "3.3.8"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/07/ae/b824c978b69d55dc28590677064a1e61c120dd977810647da6f4acd95c50/xlsxwriter-3.3.8.tar.gz", hash = "sha256:a34a7924a26d8c302d3a05f6324e18c76ff65f7b47efd7d0af585b786b79c007", size = 245156, upload-time = "2026-12-31T11:56:49.712Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d9/b8/7ae87685d9c3844617878747bff363874b2ab695baebd4ec3cc8c89c8e74/xlsxwriter-3.3.8-py3-none-any.whl", hash = "sha256:a7c8cf88c9037346e01d669fafed2af75b9def42d562b51cefa58eff39921475", size = 196671, upload-time = "2026-12-31T11:56:48.493Z" },
 ]
 
 [[package]]

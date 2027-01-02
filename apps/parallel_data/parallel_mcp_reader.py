@@ -31,7 +31,8 @@ def _tool_payload(result: Any) -> dict[str, Any]:
     if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
         raise RuntimeError("Parallel MCP response is missing its results list")
     for warning in payload.get("warnings") or []:
-        logger.warning("Parallel MCP: %s", warning.get("message", warning))
+        message = warning.get("message", warning) if isinstance(warning, dict) else warning
+        logger.warning("Parallel MCP: %s", message)
     return payload
 
 
@@ -118,18 +119,18 @@ class ParallelMCPReader:
                             )
                         )
                         fetched = {item["url"]: item for item in extraction["results"]}
-                        for error in extraction.get("errors", []):
+                        for error in extraction.get("errors") or []:
                             logger.warning(
                                 "Fetch failed for %s (%s); retaining search excerpts",
-                                error.get("url"),
-                                error.get("error_type"),
+                                error.get("url") if isinstance(error, dict) else error,
+                                error.get("error_type") if isinstance(error, dict) else None,
                             )
         documents = []
         for url, search_item in selected.items():
             item = fetched.get(url, search_item)
-            text = "\n\n".join(item.get("excerpts", [])).strip()
+            text = "\n\n".join(item.get("excerpts") or []).strip()
             if not text:
-                text = "\n\n".join(search_item.get("excerpts", [])).strip()
+                text = "\n\n".join(search_item.get("excerpts") or []).strip()
             if text:
                 documents.append(
                     {
