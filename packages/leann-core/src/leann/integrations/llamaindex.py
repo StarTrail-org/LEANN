@@ -68,7 +68,7 @@ class LeannHybridRetriever(BaseRetriever):
         - 0.0 = pure vector search (no keywords)
         - 0.3 = 70% vector, 30% keywords (recommended)
         - 0.5 = balanced hybrid search
-        - 1.0 = pure keyword search (no vectors)
+        - 1.0 = pure keyword search (no vectors, embedding warmup off by default)
     Notes
     -----
     Internally converts `bm25_weight` to LEANN's `gemma` parameter:
@@ -91,6 +91,8 @@ class LeannHybridRetriever(BaseRetriever):
         self._top_k = top_k
         self._complexity = complexity
         self._recompute = recompute_embeddings
+        if self._bm25_weight == 1.0:
+            searcher_kwargs.setdefault("enable_warmup", False)
         self._searcher = LeannSearcher(index_path, **searcher_kwargs)
 
     def _retrieve(self, query_bundle: QueryBundle) -> list[NodeWithScore]:

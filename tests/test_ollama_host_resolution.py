@@ -35,12 +35,35 @@ def test_default_is_unchanged():
         ("127.0.0.1:11434", "http://127.0.0.1:11434"),
         ("0.0.0.0:11434", "http://0.0.0.0:11434"),
         ("localhost:11434/", "http://localhost:11434"),
-        ("myhost", "http://myhost"),
         ("http://h:1/", "http://h:1"),
         ("https://ollama.example.com", "https://ollama.example.com"),
+        ("http://myhost", "http://myhost"),
     ],
 )
 def test_ollama_host_env_gets_a_scheme(monkeypatch, value, expected):
+    monkeypatch.setenv("OLLAMA_HOST", value)
+    assert resolve_ollama_host() == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("0.0.0.0", "http://0.0.0.0:11434"),
+        ("myhost", "http://myhost:11434"),
+        ("myhost/", "http://myhost:11434"),
+        ("myhost/ollama", "http://myhost:11434/ollama"),
+        ("myhost:8080/ollama", "http://myhost:8080/ollama"),
+        (":8080", "http://localhost:8080"),
+        ("::1", "http://[::1]:11434"),
+        ("[::1]", "http://[::1]:11434"),
+        ("[::1]:8080", "http://[::1]:8080"),
+        ("myhost:", "http://myhost:11434"),
+        ("[::1]:", "http://[::1]:11434"),
+        ("fe80::", "http://[fe80::]:11434"),
+        ("ollama.com", "https://ollama.com"),
+    ],
+)
+def test_ollama_host_env_without_a_port_gets_ollamas_default(monkeypatch, value, expected):
     monkeypatch.setenv("OLLAMA_HOST", value)
     assert resolve_ollama_host() == expected
 
