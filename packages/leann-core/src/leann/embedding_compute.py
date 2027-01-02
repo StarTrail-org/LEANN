@@ -180,9 +180,9 @@ def truncate_to_token_limit(texts: list[str], token_limit: int) -> list[str]:
             # Text is within limit, keep as is
             truncated_texts.append(text)
         else:
-            # Truncate to token_limit
+            # Drop an incomplete trailing UTF-8 character instead of inserting U+FFFD.
             truncated_tokens = tokens[:token_limit]
-            truncated_text = enc.decode(truncated_tokens)
+            truncated_text = enc.decode(truncated_tokens, errors="ignore")
             truncated_texts.append(truncated_text)
 
             # Track truncation statistics

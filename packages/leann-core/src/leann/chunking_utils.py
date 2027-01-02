@@ -109,7 +109,8 @@ def validate_chunk_token_limits(chunks: list[str], max_tokens: int = 512) -> tup
                 tokens = encoder.encode(chunk, disallowed_special=())
                 if len(tokens) > max_tokens:
                     truncated_tokens = tokens[:max_tokens]
-                    truncated_chunk = encoder.decode(truncated_tokens)
+                    # A token boundary can split the last UTF-8 character.
+                    truncated_chunk = encoder.decode(truncated_tokens, errors="ignore")
                     validated_chunks.append(truncated_chunk)
                     num_truncated += 1
                     logger.warning(
