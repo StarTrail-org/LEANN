@@ -2260,15 +2260,27 @@ Examples:
             config["query_prompt_template"] = args.query_prompt_template
         return config
 
-    def _resolve_sync_scope(self, docs_paths: list[str]) -> tuple[list[str], list[str]]:
+    def _resolve_sync_scope(
+        self, docs_paths: list[str], index_dir: Optional[Path] = None
+    ) -> tuple[list[str], list[str]]:
         directories: list[str] = []
         files: list[str] = []
+        missing: list[str] = []
         for path in docs_paths:
             path_obj = Path(path).resolve()
             if path_obj.is_dir():
                 directories.append(str(path_obj))
             elif path_obj.is_file():
                 files.append(str(path_obj))
+            elif not path_obj.exists():
+                missing.append(str(path_obj))
+        if missing and index_dir is not None and (directories or files):
+            # Replaying the same --docs must keep the file-list snapshot even
+            # when its last file disappears. The synchronizer skips absent files
+            # on disk, so it sees both the deletion and a later re-creation.
+            old_dirs, old_files, _, _ = self._load_sync_scope(index_dir)
+            if set(directories) == set(old_dirs) and set(files + missing) == set(old_files):
+                files = old_files
         return sorted(directories), sorted(files)
 
     def _resolve_sync_roots(self, docs_paths: list[str]) -> list[str]:
@@ -2351,9 +2363,11 @@ Examples:
         index_dir: Path,
         file_types: Optional[str] = None,
         include_hidden: bool = False,
+        *,
+        scope_dir: Optional[Path] = None,
     ) -> list[FileSynchronizer]:
         """Create FileSynchronizers for build from docs_paths."""
-        directories, files = self._resolve_sync_scope(docs_paths)
+        directories, files = self._resolve_sync_scope(docs_paths, scope_dir or index_dir)
         include_extensions = self._parse_file_types(file_types)
         return self._create_synchronizers(
             index_dir, directories, files, include_extensions, include_hidden
@@ -2689,8 +2703,10 @@ Examples:
         docs_paths: list[str],
         args,
         build_config: Optional[dict[str, Any]] = None,
+        *,
+        scope_dir: Optional[Path] = None,
     ) -> None:
-        directories, files = self._resolve_sync_scope(docs_paths)
+        directories, files = self._resolve_sync_scope(docs_paths, scope_dir or index_dir)
         self._write_sync_config(
             index_dir,
             directories,
@@ -3158,13 +3174,16 @@ Examples:
                     target_index_dir,
                     file_types=args.file_types,
                     include_hidden=args.include_hidden,
+                    scope_dir=index_dir,
                 )
                 if publish_from_staging
                 else synchronizers
             )
             for fs in target_synchronizers:
                 fs.create_snapshot()
-            self._write_sync_config_for_docs(target_index_dir, docs_paths, args, build_config)
+            self._write_sync_config_for_docs(
+                target_index_dir, docs_paths, args, build_config, scope_dir=index_dir
+            )
             if publish_from_staging:
                 _publish_rebuilt_index(target_index_dir, index_dir)
         except Exception:
