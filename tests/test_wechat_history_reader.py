@@ -76,3 +76,25 @@ def test_load_data_keeps_colons_in_message_body(tmp_path):
     assert "10:30 meeting at noon" in text
     assert "hello there" in text
     assert "Note:" in text
+
+
+def _write_export(directory, contact, text):
+    directory.mkdir()
+    message = {"content": text, "createTime": 1763000000, "isSentFromSelf": False}
+    (directory / f"{contact}.json").write_text(json.dumps([message]), encoding="utf-8")
+
+
+def test_load_data_reads_input_dir(tmp_path, monkeypatch):
+    # `leann index-wechat --export-dir` passes the folder as input_dir.
+    monkeypatch.chdir(tmp_path)
+    _write_export(tmp_path / "wechat_export_test", "Old", "from the default folder")
+    _write_export(tmp_path / "mine", "Alice", "from my folder")
+
+    def contacts(**kwargs):
+        docs = WeChatHistoryReader().load_data(concatenate_messages=True, **kwargs)
+        return [doc.metadata["contact_name"] for doc in docs]
+
+    assert contacts(input_dir="mine") == ["Alice"]
+    assert contacts(input_dir="mine", wechat_export_dir=None) == ["Alice"]
+    assert contacts(input_dir="mine", wechat_export_dir="wechat_export_test") == ["Old"]
+    assert contacts() == ["Old"]

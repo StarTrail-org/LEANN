@@ -38,8 +38,8 @@ class WeChatRAG(BaseRAGExample):
         wechat_group.add_argument(
             "--export-dir",
             type=str,
-            default="./wechat_export",
-            help="Directory to store WeChat exports (default: ./wechat_export)",
+            default=None,
+            help="Directory with WeChat exports, or where to store new ones (default: ./wechat_export)",
         )
         wechat_group.add_argument(
             "--force-export",
@@ -97,10 +97,13 @@ class WeChatRAG(BaseRAGExample):
         # Initialize WeChat reader with export capabilities
         reader = WeChatHistoryReader()
 
-        # Find existing exports or create new ones using the centralized method
-        export_dirs = reader.find_or_export_wechat_data(
-            args.export_dir, force_export=args.force_export
-        )
+        if args.export_dir and not args.force_export and any(Path(args.export_dir).glob("*.json")):
+            export_dirs = [Path(args.export_dir)]
+        else:
+            # Find existing exports or create new ones using the centralized method
+            export_dirs = reader.find_or_export_wechat_data(
+                args.export_dir or "./wechat_export", force_export=args.force_export
+            )
         if not export_dirs:
             print("Failed to find or export WeChat data. Trying to find any existing exports...")
             # Try to find any existing exports in common locations
