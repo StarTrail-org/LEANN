@@ -8,6 +8,17 @@ import pytest
 from leann import server
 
 
+def _symlink_dir_or_skip(link: Path, target: Path) -> None:
+    """Create a directory symlink, or skip where the OS does not allow it.
+
+    Windows raises WinError 1314 unless Developer Mode is on or the shell is elevated.
+    """
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"cannot create symlinks here: {exc}")
+
+
 class _RouteRecorder:
     """Minimal stand-in for FastAPI to exercise handlers without FastAPI."""
 
@@ -78,7 +89,7 @@ def test_resolve_index_path_rejects_symlink_outside_indexes_dir(tmp_path, monkey
     indexes_dir.mkdir(parents=True)
     outside_dir = tmp_path / "outside"
     _create_dummy_index(outside_dir)
-    (indexes_dir / "escaped").symlink_to(outside_dir, target_is_directory=True)
+    _symlink_dir_or_skip(indexes_dir / "escaped", outside_dir)
 
     monkeypatch.chdir(project_dir)
 
@@ -131,7 +142,7 @@ def test_search_endpoint_returns_400_over_http(tmp_path, monkeypatch):
     indexes_dir.mkdir(parents=True)
     outside_dir = tmp_path / "outside"
     _create_dummy_index(outside_dir)
-    (indexes_dir / "escaped").symlink_to(outside_dir, target_is_directory=True)
+    _symlink_dir_or_skip(indexes_dir / "escaped", outside_dir)
     monkeypatch.chdir(project_dir)
 
     with TestClient(server.create_app()) as client:
