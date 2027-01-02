@@ -132,8 +132,8 @@ class BaseRAGExample(ABC):
             "--embedding-mode",
             type=str,
             default="sentence-transformers",
-            choices=["sentence-transformers", "openai", "mlx", "ollama"],
-            help="Embedding backend mode (default: sentence-transformers), we provide sentence-transformers, openai, mlx, or ollama",
+            choices=["sentence-transformers", "openai", "mlx", "ollama", "gemini"],
+            help="Embedding backend mode (default: sentence-transformers), we provide sentence-transformers, openai, mlx, ollama, or gemini",
         )
         embedding_group.add_argument(
             "--embedding-host",
