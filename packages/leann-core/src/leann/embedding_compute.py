@@ -371,6 +371,9 @@ _model_cache: dict[str, Any] = {}
 
 _DEFAULT_CUDA_BATCH_SIZE = 256
 _DEFAULT_MPS_BATCH_SIZE = 128
+# How PyTorch words running out of memory. The last two come from Apple's Metal (MPS), which also
+# limits the size of a single buffer.
+_OOM_MESSAGES = ("out of memory", "insufficient memory", "invalid buffer size")
 
 
 def _parse_positive_int_env(name: str, default: int) -> int:
@@ -452,20 +455,24 @@ def _encode_with_oom_retry(
                     device=device,
                 )
         except RuntimeError as exc:
-            oom = "out of memory" in str(exc).lower()
+            message = str(exc).lower()
+            oom = any(text in message for text in _OOM_MESSAGES)
             if torch.cuda.is_available():
                 oom = oom or isinstance(exc, torch.cuda.OutOfMemoryError)
             if not oom or current <= 1:
                 raise
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
             next_batch = max(1, current // 2)
             logger.warning(
-                "CUDA OOM at embedding batch_size=%d; retrying with batch_size=%d",
+                "Out of memory at embedding batch_size=%d; retrying with batch_size=%d",
                 current,
                 next_batch,
             )
             current = next_batch
+        # Outside the except block: until it ends, the exception keeps the failed batch alive.
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        elif torch.backends.mps.is_available():
+            torch.mps.empty_cache()
 
 
 def compute_embeddings(
