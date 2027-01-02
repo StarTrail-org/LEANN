@@ -201,6 +201,11 @@ def _app_index_files(index_dir: Path, file_base: str) -> list[Path]:
     return [*index_dir.glob(f"{file_base}.leann*"), *(f for f in stem_files if f.is_file())]
 
 
+def _has_indexes_below(index_dir: Path) -> bool:
+    """Whether folders below index_dir hold other indexes, as `team` does for `team/notes`."""
+    return any((path / "documents.leann.meta.json").exists() for path in index_dir.rglob("*"))
+
+
 def _publish_rebuilt_index(staging_dir: Path, index_dir: Path) -> None:
     """Publish a staged full rebuild, restoring the previous directory if publish fails."""
     backup_dir = index_dir.with_name(f".{index_dir.name}.backup-{uuid.uuid4().hex}")
@@ -1503,9 +1508,22 @@ Examples:
             if not project_path.exists():
                 continue
 
-            # 1) CLI-format index under .leann/indexes/<name>
-            index_dir = project_path / ".leann" / "indexes" / index_name
-            if index_dir.exists():
+            # 1) CLI-format index under .leann/indexes/<name>. `leann remove` deletes this
+            # directory, so names like "", "../../docs" or "symlink/docs" must not match, nor
+            # `team` if it only holds the indexes `team/notes` and `team/minutes`.
+            indexes_dir = project_path / ".leann" / "indexes"
+            index_dir = Path(os.path.normpath(indexes_dir / index_name))
+            has_meta = (index_dir / "documents.leann.meta.json").exists()
+            if index_name and index_dir == indexes_dir:
+                # `leann build .` puts its index directly into .leann/indexes
+                is_cli_index = has_meta
+            else:
+                is_cli_index = (
+                    index_dir.exists()
+                    and index_dir.parent.resolve().is_relative_to(indexes_dir.resolve())
+                    and (has_meta or not _has_indexes_below(index_dir))
+                )
+            if is_cli_index:
                 is_current = project_path == current_path
                 matches.append(
                     {
@@ -1525,13 +1543,11 @@ Examples:
             # 2a) by file base
             for meta_file in project_path.rglob(f"{index_name}.leann.meta.json"):
                 if meta_file.is_file():
-                    # Skip CLI-built indexes' meta under .leann/indexes
-                    try:
-                        cli_indexes_dir = project_path / ".leann" / "indexes"
-                        if cli_indexes_dir.exists() and cli_indexes_dir in meta_file.parents:
-                            continue
-                    except Exception:
-                        pass
+                    # Skip CLI-built indexes, also those of nested projects: the file base of
+                    # every one of them is `documents`, their name is the directory's.
+                    parts = meta_file.parts
+                    if (".leann", "indexes") in zip(parts, parts[1:]):
+                        continue
                     is_current = project_path == current_path
                     key = (str(project_path), str(meta_file))
                     if key in seen_app_meta:
@@ -1776,7 +1792,16 @@ Examples:
             else:
                 import shutil
 
-                shutil.rmtree(index_dir)
+                if not index_dir.is_symlink() and (
+                    index_dir.parts[-2:] == (".leann", "indexes") or _has_indexes_below(index_dir)
+                ):
+                    # The folders in it are other indexes, like `team/notes` in `team`, or any
+                    # index in .leann/indexes, where `leann build .` puts its files
+                    for path in index_dir.iterdir():
+                        if path.is_file():
+                            path.unlink()
+                else:
+                    shutil.rmtree(index_dir)
 
                 if project_path:
                     print(f"✅ Index '{index_display_name}' removed from {project_path.name}")
