@@ -128,6 +128,23 @@ def _calculate_smart_memory_config(data: np.ndarray) -> tuple[float, float]:
     return search_memory_gb, build_memory_gb
 
 
+def load_id_map(index_path: Path) -> list[str]:
+    """Return the passage IDs in label order, or [] for an index that recorded none.
+
+    DiskANN only knows a passage by its position. LeannBuilder writes the IDs in that order.
+    """
+    idmap_file = index_path.parent / f"{index_path.name.removesuffix('.leann')}.ids.txt"
+    if not idmap_file.exists():
+        return []
+    with open(idmap_file, encoding="utf-8") as f:
+        return [line.rstrip("\n") for line in f]
+
+
+def map_label(id_map: list[str], label: int) -> str:
+    """Return the passage ID of a DiskANN label."""
+    return id_map[label] if 0 <= label < len(id_map) else str(label)
+
+
 # At module level because the spawn and forkserver start methods pickle the process target.
 def _run_build(
     work_dir: str,
@@ -385,6 +402,8 @@ class DiskannSearcher(BaseSearcher):
             **kwargs,
         )
 
+        self._id_map = load_id_map(self.index_path)
+
         # Initialize DiskANN index with suppressed C++ output based on log level
         with suppress_cpp_output_if_needed():
             from . import _diskannpy as diskannpy  # type: ignore
@@ -543,6 +562,9 @@ class DiskannSearcher(BaseSearcher):
         use_deferred_fetch = True if recompute_embeddings else False
         recompute_neighors = False  # Expected typo. For backward compatibility.
 
+        # DiskANN finds at most `complexity` results and leaves the other labels uninitialized.
+        complexity = max(complexity, top_k)
+
         with suppress_cpp_output_if_needed():
             labels, distances = self._index.batch_search(
                 query,
@@ -560,6 +582,9 @@ class DiskannSearcher(BaseSearcher):
                 use_global_pruning,
             )
 
-        string_labels = [[str(int_label) for int_label in batch_labels] for batch_labels in labels]
+        string_labels = [
+            [map_label(self._id_map, int(label)) for label in batch_labels]
+            for batch_labels in labels
+        ]
 
         return {"labels": string_labels, "distances": distances}
