@@ -411,8 +411,8 @@ Content: {text}
         Load iMessage data and return as documents.
 
         Args:
-            input_dir: Optional path to directory containing chat.db file.
-                      If not provided, uses default macOS location.
+            input_dir: Optional path to an iMessage SQLite database file or a directory
+                      containing chat.db. If not provided, uses default macOS location.
             **load_kwargs: Additional arguments (unused)
 
         Returns:
@@ -422,7 +422,8 @@ Content: {text}
 
         # Determine database path
         if input_dir:
-            db_path = Path(input_dir) / "chat.db"
+            candidate = Path(input_dir).expanduser()
+            db_path = candidate / "chat.db" if candidate.is_dir() else candidate
         else:
             db_path = self._get_default_chat_db_path()
 

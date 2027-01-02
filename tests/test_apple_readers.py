@@ -243,3 +243,96 @@ def test_apple_readers_do_not_use_predictable_tmp_copy(tmp_path, monkeypatch, re
 
     docs = reader_cls().load_data()
     assert len(docs) == 1
+
+
+def _create_imessage_db(db_path: Path, message_text: str) -> None:
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT);
+        CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, chat_identifier TEXT, display_name TEXT);
+        CREATE TABLE message (
+            ROWID INTEGER PRIMARY KEY,
+            text TEXT,
+            date INTEGER,
+            is_from_me INTEGER,
+            service TEXT,
+            handle_id INTEGER
+        );
+        CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
+        INSERT INTO handle VALUES (1, '+15551234567');
+        INSERT INTO chat VALUES (1, '+15551234567', 'Alice');
+        INSERT INTO chat_message_join VALUES (1, 1);
+        """
+    )
+    conn.execute(
+        "INSERT INTO message VALUES (1, ?, 1000000000, 0, 'iMessage', 1)",
+        (message_text,),
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_imessage_readers_accept_custom_db_file_and_directory(tmp_path):
+    from apps.imessage_data.imessage_reader import IMessageReader as AppsIMessageReader
+
+    default_db = tmp_path / "chat.db"
+    backup_db = tmp_path / "backup_2026.db"
+    _create_imessage_db(default_db, "from default chat db")
+    _create_imessage_db(backup_db, "from named backup db")
+
+    for reader_cls in (IMessageReader, AppsIMessageReader):
+        backup_docs = reader_cls().load_data(input_dir=str(backup_db))
+        assert len(backup_docs) == 1
+        assert "from named backup db" in backup_docs[0].text
+        assert "from default chat db" not in backup_docs[0].text
+
+        explicit_chat_docs = reader_cls().load_data(input_dir=str(default_db))
+        assert len(explicit_chat_docs) == 1
+        assert "from default chat db" in explicit_chat_docs[0].text
+
+        dir_docs = reader_cls().load_data(input_dir=str(tmp_path))
+        assert len(dir_docs) == 1
+        assert "from default chat db" in dir_docs[0].text
+
+
+def test_imessage_rag_db_path_reads_named_file_and_directory(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    from apps.imessage_rag import IMessageRAG
+
+    default_db = tmp_path / "chat.db"
+    backup_db = tmp_path / "backup_2026.db"
+    _create_imessage_db(default_db, "from sibling chat db")
+    _create_imessage_db(backup_db, "from selected backup db")
+
+    alone_dir = tmp_path / "alone"
+    alone_dir.mkdir()
+    alone_db = alone_dir / "copy.db"
+    _create_imessage_db(alone_db, "from standalone copy db")
+
+    def _make_args(db_path: Path) -> SimpleNamespace:
+        return SimpleNamespace(
+            db_path=str(db_path),
+            concatenate_conversations=True,
+            no_concatenate_conversations=False,
+            chunk_size=1000,
+            chunk_overlap=200,
+            max_items=-1,
+        )
+
+    rag = IMessageRAG()
+
+    backup_chunks = asyncio.run(rag.load_data(_make_args(backup_db)))
+    backup_text = "\n".join(c["text"] if isinstance(c, dict) else str(c) for c in backup_chunks)
+    assert "from selected backup db" in backup_text
+    assert "from sibling chat db" not in backup_text
+
+    alone_chunks = asyncio.run(rag.load_data(_make_args(alone_db)))
+    alone_text = "\n".join(c["text"] if isinstance(c, dict) else str(c) for c in alone_chunks)
+    assert "from standalone copy db" in alone_text
+
+    dir_chunks = asyncio.run(rag.load_data(_make_args(tmp_path)))
+    dir_text = "\n".join(c["text"] if isinstance(c, dict) else str(c) for c in dir_chunks)
+    assert "from sibling chat db" in dir_text
