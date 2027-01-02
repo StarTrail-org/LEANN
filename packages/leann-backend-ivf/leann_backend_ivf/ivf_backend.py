@@ -17,6 +17,7 @@ try:
 except ImportError:
     faiss = None  # type: ignore[assignment]
 
+from leann.faiss_io import read_faiss_index, write_faiss_index
 from leann.interface import (
     LeannBackendBuilderInterface,
     LeannBackendFactoryInterface,
@@ -147,7 +148,7 @@ class IVFBuilder(LeannBackendBuilderInterface):
         ivf.add_with_ids(data, faiss_ids)
 
         index_file = index_dir / f"{index_prefix}.index"
-        faiss.write_index(ivf, str(index_file))
+        write_faiss_index(faiss, ivf, index_file)
 
         id_to_passage = dict(enumerate(ids))
         _save_id_map(index_dir, index_prefix, id_to_passage, next_id=n)
@@ -170,7 +171,7 @@ class IVFSearcher(BaseSearcher):
         if not index_file.exists():
             raise FileNotFoundError(f"IVF index file not found at {index_file}")
 
-        self._index = faiss.read_index(str(index_file))
+        self._index = read_faiss_index(faiss, index_file)
         self._id_to_passage: dict[int, str] = {}
         id_to_passage, _, _ = _load_id_map(self.index_dir, index_prefix)
         self._id_to_passage = id_to_passage
@@ -241,10 +242,10 @@ def add_vectors(index_path: str, embeddings: np.ndarray, passage_ids: list[str])
     if n != len(passage_ids):
         raise ValueError("embeddings.shape[0] must equal len(passage_ids).")
 
-    index = faiss.read_index(str(index_file))
+    index = read_faiss_index(faiss, index_file)
     new_ids = np.arange(next_id, next_id + n, dtype=np.int64)
     index.add_with_ids(embeddings, new_ids)
-    faiss.write_index(index, str(index_file))
+    write_faiss_index(faiss, index, index_file)
 
     for i, pid in enumerate(passage_ids):
         id_to_passage[next_id + i] = pid
@@ -279,11 +280,11 @@ def remove_ids(index_path: str, passage_ids: list[str]) -> int:
     if not to_remove_int:
         return 0
 
-    index = faiss.read_index(str(index_file))
+    index = read_faiss_index(faiss, index_file)
     ntotal_before = index.ntotal
     sel = np.array(to_remove_int, dtype=np.int64)
     nremoved = index.remove_ids(sel)
-    faiss.write_index(index, str(index_file))
+    write_faiss_index(faiss, index, index_file)
 
     for pid in passage_ids:
         if pid in passage_to_id:
