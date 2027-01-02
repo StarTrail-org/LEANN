@@ -69,7 +69,8 @@ def test_ivf_refuses_to_build_from_zero_vectors(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "scenario", ["timeout", "dimensions", "missing-vector", "success", "live-id", "batch-id"]
+    "scenario",
+    ["timeout", "dimensions", "model", "mode", "missing-vector", "success", "live-id", "batch-id"],
 )
 def test_ivf_replacement(tmp_path, scenario):
     # Use a fresh interpreter for the native IVF backend, as above.
@@ -92,6 +93,10 @@ def test_ivf_replacement(tmp_path, scenario):
 
         original = {p.name: p.read_bytes() for p in path.parent.iterdir()}
         updater = api.LeannBuilder(backend_name="ivf", dimensions=2, nlist=1)
+        if scenario == "model":
+            updater.embedding_model = "other/all-MiniLM-L6-v2"
+        elif scenario == "mode":
+            updater.embedding_mode = "openai"
         updater.add_text("replacement text", metadata={"id": "replace-me"})
         passages = path.parent / (path.name + ".passages.jsonl")
         if scenario in {"live-id", "batch-id"}:
@@ -124,13 +129,19 @@ def test_ivf_replacement(tmp_path, scenario):
             assert "previous text" not in passages.read_text()
             assert "replacement text" in passages.read_text() and "other text" in passages.read_text()
 
+            updater.embedding_model = "unused-for-removals"
             with patch.object(api, "compute_embeddings", side_effect=AssertionError("no text to embed")):
                 updater.update_index(str(path), remove_passage_ids=["keep-me"])
-            assert "replacement text" in passages.read_text() and "other text" not in passages.read_text()
+                assert "replacement text" in passages.read_text() and "other text" not in passages.read_text()
+                updater.add_text("   ")
+                updater.update_index(str(path), remove_passage_ids=["replace-me"])
+                assert not passages.read_text().strip()
         else:
             scenarios = {
                 "timeout": (TimeoutError, {"side_effect": TimeoutError("provider timed out")}),
                 "dimensions": (ValueError, {"return_value": np.ones((1, 3), dtype=np.float32)}),
+                "model": (ValueError, {"side_effect": AssertionError("unexpected embedding")}),
+                "mode": (ValueError, {"side_effect": AssertionError("unexpected embedding")}),
                 "missing-vector": (ValueError, {"return_value": np.ones((0, 2), dtype=np.float32)}),
             }
             expected_error, mock_options = scenarios[scenario]

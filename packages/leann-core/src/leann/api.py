@@ -221,6 +221,26 @@ def get_registered_backends() -> list[str]:
     return list(BACKEND_REGISTRY.keys())
 
 
+def _same_embedding_model(meta: dict[str, Any], model: str, mode: str) -> bool:
+    """Only append vectors from the model used to build the index."""
+    stored = meta.get("embedding_model")
+    if not stored or meta.get("embedding_mode", "sentence-transformers") != mode:
+        return False
+    if stored == model:
+        return True
+    if mode != "sentence-transformers":
+        return False
+    # Allow Sentence Transformers short names without treating local paths as Hub aliases.
+    short, full = (model, stored) if "/" in stored else (stored, model)
+    return (
+        "/" not in short
+        and "\\" not in short
+        and full == f"sentence-transformers/{short}"
+        and not Path(short).exists()
+        and not Path(full).exists()
+    )
+
+
 def compute_embeddings(
     chunks: list[str],
     model_name: str,
@@ -1190,6 +1210,14 @@ class LeannBuilder:
             text = chunk.get("text", "")
             if not isinstance(text, str) or not text.strip():
                 continue
+            if not valid_chunks and not _same_embedding_model(
+                meta, self.embedding_model, self.embedding_mode
+            ):
+                raise ValueError(
+                    f"Index was built with {meta.get('embedding_model')!r} "
+                    f"({meta.get('embedding_mode', 'sentence-transformers')}), cannot update "
+                    f"with {self.embedding_model!r} ({self.embedding_mode}). Rebuild the index."
+                )
             metadata = chunk.setdefault("metadata", {})
             explicit_id = self._explicit_passage_id(metadata)
             passage_id = chunk.get("id") or explicit_id

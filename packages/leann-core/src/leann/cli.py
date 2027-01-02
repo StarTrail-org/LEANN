@@ -19,7 +19,7 @@ from llama_index.core.node_parser import SentenceSplitter
 from llama_index.core.readers.file.base import default_file_metadata_func
 from tqdm import tqdm
 
-from .api import Fts5BM25Index, LeannBuilder, LeannChat, LeannSearcher
+from .api import Fts5BM25Index, LeannBuilder, LeannChat, LeannSearcher, _same_embedding_model
 from .chat import ChatError
 from .embedding_server_manager import EmbeddingServerManager
 from .index_offsets import load_offset_map
@@ -2993,15 +2993,8 @@ Examples:
                     "is_compact", meta.get("backend_kwargs", {}).get("is_compact", True)
                 )
 
-                # Normalize model names for comparison — e.g. "all-MiniLM-L6-v2"
-                # should match "sentence-transformers/all-MiniLM-L6-v2"
-                def _normalize_model_name(name: str) -> str:
-                    return name.rsplit("/", 1)[-1] if name else name
-
-                same_embedding = (
-                    _normalize_model_name(meta.get("embedding_model", ""))
-                    == _normalize_model_name(args.embedding_model)
-                    and meta.get("embedding_mode") == args.embedding_mode
+                same_embedding = _same_embedding_model(
+                    meta, args.embedding_model, args.embedding_mode
                 )
 
                 # IVF supports remove+add, so it can handle modified and removed files incrementally
