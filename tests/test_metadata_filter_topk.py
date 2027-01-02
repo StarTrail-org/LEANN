@@ -31,8 +31,9 @@ def searcher(tmp_path, monkeypatch):
         )
     builder.build_index_from_arrays(index_path, ids, embeddings)
 
-    def fake_search(query_embedding, top_k, **kwargs):
-        top_k = min(top_k, N_DOCS)
+    def fake_search(query_embedding, top_k, complexity, **kwargs):
+        # A graph search finds no more passages than its complexity, whatever top_k is.
+        top_k = min(top_k, complexity, N_DOCS)
         return {
             "labels": [ids[:top_k]],
             "distances": [[1.0 - i / N_DOCS for i in range(top_k)]],
@@ -40,6 +41,7 @@ def searcher(tmp_path, monkeypatch):
 
     backend.searcher.return_value.compute_query_embedding.return_value = embeddings[0]
     backend.searcher.return_value.search.side_effect = fake_search
+    backend.searcher.return_value.search_among.return_value = None  # the backend cannot do it
     with LeannSearcher(index_path, enable_warmup=False, recompute_embeddings=False) as s:
         yield s
 
@@ -73,15 +75,37 @@ def _candidate_sizes(searcher):
     return [call.args[1] for call in searcher.backend_impl.search.call_args_list]
 
 
-def test_widening_keeps_the_requested_count_fixed(searcher):
-    """Wanting 3 with matches at ranks 3..11 needs one widening (3 -> 12), not more."""
-    results = searcher.search("q", top_k=3, metadata_filters={"band": {"==": "mid"}})
+def test_the_second_search_is_sized_by_the_share_of_matches(searcher):
+    """The first three do not match. Nine of 20 do, so 13 candidates should hold 2 * 3 of them."""
+    results = searcher.search("q", top_k=3, complexity=3, metadata_filters={"band": {"==": "mid"}})
 
     assert [r.id for r in results] == ["doc-3", "doc-4", "doc-5"]
-    assert _candidate_sizes(searcher) == [3, 12]
+    assert _candidate_sizes(searcher) == [3, 13]
+
+
+def test_known_matches_do_not_narrow_the_search_below_its_complexity(searcher):
+    filters = {"band": {"==": "mid"}}
+    searcher.passage_manager.matching_ids(filters)
+    searcher.search("q", top_k=3, complexity=15, metadata_filters=filters)
+
+    assert _candidate_sizes(searcher) == [15]
 
 
 def test_widening_is_capped_at_the_passage_count(searcher):
-    searcher.search("q", top_k=10, metadata_filters={"group": {"==": "keep"}})
+    """The five matches are ranked last: 16 candidates hold one, so all 20 are searched."""
+    results = searcher.search(
+        "q", top_k=2, complexity=1, metadata_filters={"group": {"==": "keep"}}
+    )
 
-    assert _candidate_sizes(searcher) == [10, N_DOCS]
+    assert [r.id for r in results] == ["doc-15", "doc-16"]
+    assert _candidate_sizes(searcher) == [2, 16, N_DOCS]
+
+
+def test_diskann_checks_the_filter_before_it_embeds_anything(searcher):
+    searcher.backend_name = "diskann"
+    searcher.recompute_embeddings = True
+
+    assert searcher.search("q", top_k=3, metadata_filters={"group": {"==": "nope"}}) == []
+    assert searcher.backend_impl.mock_calls == []
+    results = searcher.search("q", top_k=3, metadata_filters={"group": {"==": "keep"}})
+    assert [r.id for r in results] == ["doc-15", "doc-16", "doc-17"]

@@ -8,6 +8,7 @@ from typing import Any, Literal, Optional
 
 import numpy as np
 from leann.interface import (
+    VISITS_PER_COMPLEXITY,
     LeannBackendBuilderInterface,
     LeannBackendFactoryInterface,
     LeannBackendSearcherInterface,
@@ -145,6 +146,11 @@ class HNSWBuilder(LeannBackendBuilderInterface):
             raise RuntimeError("CSR conversion failed - cannot proceed with compact format")
 
 
+# Passages per distance request, as many as a node of the default graph has neighbors, so that
+# a slow model has as long for one reply as in a graph search.
+DISTANCE_BATCH = 64
+
+
 class HNSWSearcher(BaseSearcher):
     def __init__(self, index_path: str, **kwargs):
         super().__init__(
@@ -187,6 +193,57 @@ class HNSWSearcher(BaseSearcher):
                     self._id_map = [line.rstrip("\n") for line in f]
         except Exception as e:
             logger.warning(f"Failed to load ID map: {e}")
+
+    def search_among(
+        self,
+        query: np.ndarray,
+        passage_ids: set[str],
+        top_k: int,
+        complexity: int = 64,
+        zmq_port: Optional[int] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Score every given passage, unless a graph search would visit fewer passages."""
+        if len(passage_ids) > VISITS_PER_COMPLEXITY * complexity:
+            return None
+
+        from . import faiss  # type: ignore
+
+        ids = self._id_map or [str(label) for label in range(self._index.ntotal)]
+        labels = [label for label, passage_id in enumerate(ids) if passage_id in passage_ids]
+        query = query.astype(np.float32)
+        if self.distance_metric == "cosine":
+            query = normalize_l2(query)
+
+        # Lower is better here for every metric, as inside the graph search.
+        if self.is_pruned:
+            distances = np.empty(len(labels), dtype=np.float32)
+            for start in range(0, len(labels), DISTANCE_BATCH):
+                batch = labels[start : start + DISTANCE_BATCH]
+                distances[start : start + len(batch)] = self._compute_embedding_via_server(
+                    [batch, query[0].tolist()], zmq_port
+                )[0]
+        else:
+            keys = np.array(labels, dtype=np.int64)
+            vectors = np.empty((len(labels), self._index.d), dtype=np.float32)
+            self._index.reconstruct_batch(
+                len(labels), faiss.swig_ptr(keys), faiss.swig_ptr(vectors)
+            )
+            if self.distance_metric == "l2":
+                distances = np.square(vectors - query).sum(axis=1)
+            else:
+                distances = -(vectors @ query[0])
+
+        # The server answers 1e9 for a passage that it could not embed.
+        usable = np.flatnonzero(np.isfinite(distances) & (distances != 1e9))
+        if len(usable) < len(labels):
+            message = f"{len(labels) - len(usable)} of {len(labels)} passages have no embedding"
+            if not len(usable):
+                raise RuntimeError(f"Search failed: {message}. See the embedding server's log.")
+            logger.warning(f"Left out of the results: {message}")
+
+        best = usable[np.argsort(distances[usable], kind="stable")][:top_k]
+        scores = distances[best] if self.distance_metric == "l2" else -distances[best]
+        return {"labels": [[ids[labels[i]] for i in best]], "distances": scores[None]}
 
     def search(
         self,

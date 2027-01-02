@@ -411,7 +411,7 @@ results = searcher.search("TypeError in parse_config", top_k=10, vector_weight=0
 ```
 
 **How the two lists are combined**
-- Each search returns its best `max(top_k, min(50, complexity))` passages: 50 with the default `complexity` of 64, more if `top_k` is larger, fewer if `complexity` or the index is smaller
+- Each search returns its best `max(top_k, min(50, complexity))` passages: 50 with the default `complexity` of 64, more if `top_k` is larger, fewer if `complexity` or the index is smaller. With `metadata_filters` only passages that match are returned; the vector search then stops at `top_k` of them if finding 50 would take a wider search
 - Vector scores are scaled from 0 for the worst of those passages to 1 for the best; L2 distances, where lower is better, are negated first
 - BM25 scores are divided by the best one
 - A passage that one search did not return gets 0 from it; `SearchResult.score` is the weighted sum, between 0 and 1
