@@ -241,6 +241,16 @@ def add_vectors(index_path: str, embeddings: np.ndarray, passage_ids: list[str])
     if n != len(passage_ids):
         raise ValueError("embeddings.shape[0] must equal len(passage_ids).")
 
+    meta_path = index_dir / f"{path.name}.meta.json"
+    if meta_path.exists():
+        with open(meta_path, encoding="utf-8") as f:
+            meta = json.load(f)
+        distance_metric = (
+            (meta.get("backend_kwargs") or {}).get("distance_metric") or "l2"
+        ).lower()
+        if distance_metric == "cosine":
+            embeddings = _normalize_l2(embeddings)
+
     index = faiss.read_index(str(index_file))
     new_ids = np.arange(next_id, next_id + n, dtype=np.int64)
     index.add_with_ids(embeddings, new_ids)
