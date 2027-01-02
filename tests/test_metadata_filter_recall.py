@@ -492,19 +492,25 @@ def test_a_search_without_matches_is_in_the_query_log(tmp_path, monkeypatch, rec
     assert (entry["query"], entry["results"]) == ("nothing", [])
 
 
-def test_a_faulty_filter_or_passage_is_reported_once(tmp_path, caplog):
+def test_a_faulty_filter_is_reported_once(tmp_path, caplog):
     path = _build(tmp_path / "docs.leann", "cosine", WORDS, is_recompute=False, is_compact=False)
-    passages = Path(f"{path}.passages.jsonl")
-    data = passages.read_bytes()
-    passages.write_bytes(data.replace(b'{"id"', b'["id"', 1))
     caplog.clear()
 
     with _stored(path) as searcher:
         assert searcher.search("q", metadata_filters={"file": {"in": 17}}) == []
-        assert [r.levelname for r in caplog.records] == ["WARNING", "WARNING"]
-        assert f"Skipping malformed passage {IDS[0]}" in caplog.text
+        assert [r.levelname for r in caplog.records] == ["WARNING"]
         assert "'in' operator requires a list" in caplog.text
-        assert len(searcher.search("q", metadata_filters=ONE_FILE)) == 5
+
+
+def test_an_index_updated_after_it_was_opened_is_reported(tmp_path):
+    """Without an error, every passage that moved would be missing from the results."""
+    path = _build(tmp_path / "docs.leann", "cosine", WORDS, is_recompute=False, is_compact=False)
+
+    with _stored(path) as searcher:
+        passages = Path(f"{path}.passages.jsonl")
+        passages.write_bytes(passages.read_bytes().replace(b'"text": "', b'"text": "longer ', 1))
+        with pytest.raises(RuntimeError, match="new LeannSearcher"):
+            searcher.search("q", metadata_filters=ONE_FILE)
 
 
 # Runs in a fresh interpreter, as in test_ivf_small_corpus.py: it must load only the FAISS of the

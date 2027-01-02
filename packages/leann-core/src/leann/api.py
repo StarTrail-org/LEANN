@@ -16,7 +16,7 @@ import warnings
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Optional, Union
+from typing import Any, BinaryIO, Literal, Optional, Union
 
 import numpy as np
 
@@ -416,22 +416,29 @@ class PassageManager:
                 offset = offset_map[passage_id]
             except KeyError:
                 continue
-            # The offsets are read once, but the file is opened for every lookup. After an
-            # update rewrites the file, an offset can point inside a line or at another passage.
-            try:
-                with open(passage_file, encoding="utf-8") as f:
-                    f.seek(offset)
-                    passage = json.loads(f.readline())
-            except ValueError:  # JSONDecodeError or UnicodeDecodeError
-                passage = None
-            if passage is None or str(passage.get("id", passage_id)) != passage_id:
-                raise RuntimeError(
-                    f"Passage {passage_id!r} is no longer where the index recorded it in "
-                    f"{passage_file}. The index was probably updated after it was opened: "
-                    "create a new LeannSearcher to read the updated index."
-                )
-            return passage
+            with open(passage_file, "rb") as f:
+                return self._read_passage(f, passage_id, offset)
         raise KeyError(f"Passage ID not found: {passage_id}")
+
+    @staticmethod
+    def _read_passage(passage_file: BinaryIO, passage_id: str, offset: int) -> dict[str, Any]:
+        """Read the passage at an offset, or raise an error if it is no longer there.
+
+        The offsets are read once, but the file is opened for every search. After an update
+        rewrites the file, an offset can point inside a line or at another passage.
+        """
+        passage_file.seek(offset)
+        try:
+            passage = json.loads(passage_file.readline())
+        except ValueError:  # JSONDecodeError or UnicodeDecodeError
+            passage = None
+        if passage is None or str(passage.get("id", passage_id)) != passage_id:
+            raise RuntimeError(
+                f"Passage {passage_id!r} is no longer where the index recorded it in "
+                f"{passage_file.name}. The index was probably updated after it was opened: "
+                "create a new LeannSearcher to read the updated index."
+            )
+        return passage
 
     def known_matching_ids(
         self, metadata_filters: dict[str, dict[str, Union[str, int, float, bool, list]]]
@@ -470,14 +477,7 @@ class PassageManager:
             wanted = offset_map if among is None else [i for i in among if i in offset_map]
             with open(passage_file, "rb") as f:
                 for passage_id in wanted:
-                    f.seek(offset_map[passage_id])
-                    try:
-                        passage = json.loads(f.readline())
-                    except ValueError as exc:
-                        self.filter_engine.warn_once(
-                            f"Skipping malformed passage {passage_id}: {exc}"
-                        )
-                        continue
+                    passage = self._read_passage(f, passage_id, offset_map[passage_id])
                     fields = {
                         "id": passage_id,
                         "text": passage.get("text", ""),
