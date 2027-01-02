@@ -1361,8 +1361,8 @@ class LeannBuilder:
         # New vectors get graph labels ntotal, ntotal + 1, ... The searcher and the embedding
         # server map a label to its passage ID through ids.txt and use str(label) past its
         # end. build_index() numbers chunks before it drops empty ones, so str(label) can
-        # already be another passage's ID. Give each new vector a free ID and record the
-        # label -> ID map for every label in ids.txt.
+        # already be another passage's ID. Only sequential IDs need a free number;
+        # content IDs were validated above and must survive the label mapping.
         idmap_file = index_dir / f"{index_prefix}.ids.txt"
         known_ids = (
             idmap_file.read_text(encoding="utf-8").splitlines() if idmap_file.exists() else []
@@ -1374,13 +1374,13 @@ class LeannBuilder:
         taken_ids = set(offset_map) | set(label_ids)
         next_id = index.ntotal
         for chunk in valid_chunks:
-            while str(next_id) in taken_ids:
+            if self.passage_id_scheme == PASSAGE_ID_SCHEME_SEQUENTIAL:
+                while str(next_id) in taken_ids:
+                    next_id += 1
+                chunk["id"] = str(next_id)
                 next_id += 1
-            new_id = str(next_id)
-            next_id += 1
-            chunk.setdefault("metadata", {})["id"] = new_id
-            chunk["id"] = new_id
-            label_ids.append(new_id)
+            chunk["metadata"]["id"] = chunk["id"]
+            label_ids.append(chunk["id"])
 
         # Append passages/offsets before we attempt index.add so the ZMQ server
         # can resolve newly assigned IDs during recompute. Keep rollback hooks
