@@ -58,11 +58,11 @@ def _make_tool_error(request_id, message):
     return response
 
 
-def _make_error(request_id, message):
+def _make_error(request_id, message, *, code=-1):
     return {
         "jsonrpc": "2.0",
         "id": request_id,
-        "error": {"code": -1, "message": message},
+        "error": {"code": code, "message": message},
     }
 
 
@@ -384,8 +384,17 @@ def handle_request(request):
         }
 
     if method == "tools/call":
-        tool_name = request["params"]["name"]
-        args = request["params"].get("arguments", {})
+        if request_id is None:
+            return None
+
+        # Validate here so the stdio loop never loses the id to a KeyError or TypeError.
+        params = request.get("params")
+        if not isinstance(params, dict) or not isinstance(params.get("name"), str):
+            return _make_error(request_id, "tools/call requires a string name", code=-32602)
+        tool_name = params["name"]
+        args = params.get("arguments", {})
+        if not isinstance(args, dict):
+            return _make_error(request_id, "Tool arguments must be an object", code=-32602)
 
         try:
             if tool_name == "leann_search":
@@ -397,7 +406,7 @@ def handle_request(request):
             elif tool_name == "leann_status":
                 return handle_status(request_id, args)
             else:
-                return _make_error(request_id, f"Unknown tool: {tool_name}")
+                return _make_error(request_id, f"Unknown tool: {tool_name}", code=-32602)
         except subprocess.TimeoutExpired:
             return _make_tool_error(request_id, "Error: Command timed out.")
         except Exception as e:
