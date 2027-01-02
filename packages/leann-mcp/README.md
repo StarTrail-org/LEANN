@@ -37,7 +37,11 @@ claude mcp list | cat
 
 Once connected, you'll have access to these powerful semantic search tools in Claude Code:
 
-- **`leann_search`** - Semantic code search with file paths, scores, and context
+- **`leann_search`** - Semantic code search with file paths, scores, and context.
+  Pass optional `metadata_filters` as an object using the same operators as
+  `leann search --metadata-filters`. For example, if the index stores a numeric
+  `chapter` field, `{"index_name": "book", "query": "examples", "metadata_filters": {"chapter": {"<=": 5}}}`
+  searches the first five chapters.
 - **`leann_list`** - List all available indexes across your projects
 - **`leann_build`** - Build or incrementally update an index (keeps it current as code changes)
 - **`leann_status`** - Show index details: backend, embedding model, chunk count, file count, size
