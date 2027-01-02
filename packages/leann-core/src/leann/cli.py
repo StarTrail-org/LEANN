@@ -16,6 +16,7 @@ from typing import Any, Optional, Union
 
 from llama_index.core import SimpleDirectoryReader
 from llama_index.core.node_parser import SentenceSplitter
+from llama_index.core.readers.file.base import default_file_metadata_func
 from tqdm import tqdm
 
 from .api import Fts5BM25Index, LeannBuilder, LeannChat, LeannSearcher
@@ -1972,7 +1973,10 @@ Examples:
                         # Create a simple document structure
                         from llama_index.core import Document
 
-                        doc = Document(text=text, metadata={"source": str(file_path)})
+                        # The same file name and dates as SimpleDirectoryReader gives other files
+                        metadata = default_file_metadata_func(str(file_path))
+                        metadata["source"] = str(file_path)
+                        doc = Document(text=text, metadata=metadata)
                         documents.append(doc)
                     else:
                         # Fallback to default reader
