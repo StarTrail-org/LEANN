@@ -174,7 +174,7 @@ class EmlxReader(BaseReader):
                                         except Exception as e:
                                             print(f"Error decoding payload: {e}")
                                             continue
-                            else:
+                            elif self.include_html or msg.get_content_type() != "text/html":
                                 try:
                                     payload = msg.get_payload(decode=True)
                                     if payload:

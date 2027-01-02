@@ -11,7 +11,14 @@ normally while ranking by noise. These tests pin the refusal and the opt-in.
 import unittest
 from unittest.mock import patch
 
-from leann.embedding_compute import _assert_remote_code_available, _resolve_trust_remote_code
+import numpy as np
+import torch
+from leann.embedding_compute import (
+    _assert_remote_code_available,
+    _model_cache,
+    _resolve_trust_remote_code,
+    compute_embeddings_sentence_transformers,
+)
 
 JINA_AUTO_MAP = {
     "AutoConfig": "jinaai/jina-bert-v2-qk-post-norm--configuration_bert.JinaBertConfig",
@@ -69,6 +76,47 @@ class TestAssertRemoteCodeAvailable(unittest.TestCase):
         # Offline, a private repo, or a non-transformers model: nothing to assert.
         with patch("transformers.AutoConfig.from_pretrained", side_effect=OSError("offline")):
             _assert_remote_code_available("some/model", False)
+
+
+class _FakeSentenceTransformer(torch.nn.Module):
+    def __init__(self, *args, **kwargs):
+        super().__init__()
+
+    def encode(self, texts, **kwargs):
+        return np.ones((len(texts), 4), dtype=np.float32)
+
+
+class TestConfigLookupPerModelLoad(unittest.TestCase):
+    """AutoConfig.from_pretrained asks the Hugging Face Hub on every call, even
+    for a model on disk, so it belongs to loading a model, not to each batch."""
+
+    def _embed_twice(self, config):
+        outcomes = []
+        with (
+            patch.dict(_model_cache, clear=True),
+            patch.dict("os.environ", {"LEANN_TRUST_REMOTE_CODE": "0"}),
+            patch("sentence_transformers.SentenceTransformer", _FakeSentenceTransformer),
+            patch("transformers.AutoConfig.from_pretrained", return_value=config) as lookup,
+        ):
+            for _ in range(2):
+                try:
+                    outcomes.append(
+                        compute_embeddings_sentence_transformers(["a"], "some/model", device="cpu")
+                    )
+                except ValueError as exc:
+                    outcomes.append(exc)
+        return outcomes, lookup.call_count
+
+    def test_cached_model_does_not_look_up_its_config_again(self):
+        outcomes, lookups = self._embed_twice(_Config())
+        for embeddings in outcomes:
+            np.testing.assert_array_equal(embeddings, np.ones((1, 4)))
+        self.assertEqual(lookups, 1)
+
+    def test_custom_encoder_is_refused_every_time(self):
+        outcomes, _ = self._embed_twice(_Config(JINA_AUTO_MAP))
+        for outcome in outcomes:
+            self.assertIsInstance(outcome, ValueError)
 
 
 if __name__ == "__main__":

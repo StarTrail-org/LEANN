@@ -3,6 +3,7 @@
 import argparse
 import io
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -209,8 +210,15 @@ def handle_search(request_id, args):
         meta = r.get("metadata", {})
         file_path = meta.get("file_path") or meta.get("source", "unknown")
         score = r.get("score", 0)
-        text = r.get("text", "").strip()
-        formatted.append(f"### Result {i} — {file_path} (score: {score:.3f})\n```\n{text}\n```")
+        text = r.get("text", "")
+        # Keep indentation and use a fence longer than any inside the snippet.
+        longest = max((len(run) for run in re.findall(r"`{3,}", text)), default=2)
+        fence = "`" * (longest + 1)
+        if not text.endswith("\n"):
+            text += "\n"
+        formatted.append(
+            f"### Result {i} — {file_path} (score: {score:.3f})\n{fence}\n{text}{fence}"
+        )
 
     header = f"Found {len(results)} results for '{query}':\n"
     return _make_result(request_id, header + "\n\n".join(formatted))
