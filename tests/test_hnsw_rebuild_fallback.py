@@ -10,10 +10,8 @@ Reusing the partial list silently drops every untouched file from the index.
 import asyncio
 import json
 import pickle
-import sys
 from pathlib import Path
 
-import pytest
 from leann.cli import LeannCLI
 
 
@@ -304,19 +302,8 @@ def test_unloadable_corpus_keeps_existing_index(tmp_path, monkeypatch, capsys):
     assert "No documents found" in capsys.readouterr().out
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="chmod does not remove read permission on Windows",
-)
-def test_unreadable_file_keeps_existing_index(tmp_path, monkeypatch, capsys):
-    """An intact file that cannot be read is still tracked, never "deleted".
-
-    generate_file_hashes() skips files it cannot read (it logs and continues), so
-    an empty hash dict proves nothing about presence: an intact-but-unreadable
-    corpus used to look exactly like a deleted one. The guard asks tracked_paths()
-    instead, which applies the same membership rules as the snapshot without
-    reading file contents.
-    """
+def test_unreadable_file_keeps_existing_index(tmp_path, monkeypatch, capsys, caplog):
+    """A file that fails to hash keeps its previous fingerprint and index entries."""
     monkeypatch.chdir(tmp_path)
     docs_root = tmp_path / "docs"
     docs_root.mkdir()
@@ -339,24 +326,19 @@ def test_unreadable_file_keeps_existing_index(tmp_path, monkeypatch, capsys):
     synchronizers[0].create_snapshot()
     cli._write_sync_config_for_docs(index_dir, [str(docs_root)], args, None)
 
-    def fake_load_documents(paths, _file_types, include_hidden=False, args=None):
-        return []  # no text can be loaded from a file that cannot be read
+    def fail_hash(path):
+        raise PermissionError(path)
 
-    monkeypatch.setattr(cli, "load_documents", fake_load_documents)
+    monkeypatch.setattr("leann.sync._hash_file_bytes", fail_hash)
     monkeypatch.setattr(cli, "register_project_dir", lambda: None)
-
-    try:
-        note_file.chmod(0o000)
-        asyncio.run(cli.build_index(args))
-    finally:
-        note_file.chmod(0o644)  # let the tmp dir be cleaned up
+    asyncio.run(cli.build_index(args))
 
     assert (index_dir / "documents.leann.meta.json").exists()
     assert (index_dir / "documents.leann.passages.jsonl").exists()
     assert (index_dir / "documents.leann.passages.idx").exists()
     out = capsys.readouterr().out
-    assert "No documents found" in out
-    assert "Removed index" not in out
+    assert "Index up to date." in out
+    assert "Cannot hash file" in caplog.text
 
 
 def test_missing_docs_path_keeps_existing_index(tmp_path, monkeypatch, capsys):

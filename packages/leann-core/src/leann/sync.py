@@ -269,13 +269,18 @@ class FileSynchronizer:
             paths.append(str(path))
         return sorted(set(paths))
 
-    def generate_file_hashes(self):
+    def generate_file_hashes(self, *, preserve_unreadable=False):
         file_hashes: dict[str, str] = {}
         for file_path in self._collect_paths():
             try:
                 file_hashes[file_path] = _hash_file_bytes(Path(file_path))
-            except OSError:
-                logger.warning("Cannot hash file %s", file_path)
+            except OSError as exc:
+                logger.warning("Cannot hash file %s: %s", file_path, exc)
+                # Only an incremental build can rely on existing passages for this path.
+                if preserve_unreadable and self.tree and self.tree.root:
+                    previous = self.tree.root.children.get(file_path)
+                    if previous is not None:
+                        file_hashes[file_path] = previous.data
         return file_hashes
 
     def build_merkle_tree(self, file_hashes):
@@ -296,7 +301,7 @@ class FileSynchronizer:
 
     def detect_changes(self) -> tuple[list[str], list[str], list[str]]:
         """Detect changes without persisting. Call commit() after successful processing."""
-        file_hashes = self.generate_file_hashes()
+        file_hashes = self.generate_file_hashes(preserve_unreadable=True)
         new_tree = self.build_merkle_tree(file_hashes)
         self._pending_tree = new_tree
 
