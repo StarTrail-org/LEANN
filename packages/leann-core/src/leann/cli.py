@@ -113,6 +113,16 @@ class _CaseInsensitiveExtensions(frozenset):
 TEXT_FILE_EXTRACTOR = _build_text_file_extractor()
 
 
+def _overlap_covers(previous: str, chunk: str, first_line: str) -> bool:
+    """Whether chunk's first line is overlap, so that the previous chunk holds all of it.
+
+    A line can also be cut because it did not fit the previous chunk. The rest of it is then
+    in no other chunk.
+    """
+    start = previous.rfind(first_line)
+    return start >= 0 and chunk.startswith(previous[start:])
+
+
 def _non_negative_int(value: str) -> int:
     parsed_value = int(value)
     if parsed_value < 0:
@@ -2126,15 +2136,21 @@ Examples:
 
                 # Only the text is embedded, so it gets the whole chunk size
                 # (get_nodes_from_documents would reserve room for the metadata).
-                for text in parser.split_text(doc.get_content()):
+                previous = ""
+                for chunk in parser.split_text(doc.get_content()):
+                    text = chunk
                     # For code chunks, trim a partial first line left by overlap
                     # (a valid line starts with digits followed by '|')
                     if is_code_file and text:
-                        first_line = text.split("\n", 1)[0]
-                        if "|" in first_line and not re.match(r"^\s*\d+\|", first_line):
-                            first_nl = text.find("\n")
-                            if first_nl != -1:
-                                text = text[first_nl + 1 :]
+                        first_line, newline, rest = text.partition("\n")
+                        if (
+                            newline
+                            and "|" in first_line
+                            and not re.match(r"^\s*\d+\|", first_line)
+                            and _overlap_covers(previous, chunk, first_line)
+                        ):
+                            text = rest
+                    previous = chunk
                     all_texts.append({"text": text, "metadata": chunk_metadata.copy()})
 
         print(f"Loaded {len(documents)} documents, {len(all_texts)} chunks")
