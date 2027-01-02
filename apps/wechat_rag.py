@@ -153,10 +153,13 @@ class WeChatRAG(BaseRAGExample):
         all_texts = []
         for doc in all_documents:
             # Split the document into chunks
+            from leann.chunking_utils import split_into_sentences
             from llama_index.core.node_parser import SentenceSplitter
 
             text_splitter = SentenceSplitter(
-                chunk_size=args.chunk_size, chunk_overlap=args.chunk_overlap
+                chunk_size=args.chunk_size,
+                chunk_overlap=args.chunk_overlap,
+                chunking_tokenizer_fn=split_into_sentences,
             )
             nodes = text_splitter.get_nodes_from_documents([doc])
 

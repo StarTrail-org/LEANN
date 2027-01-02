@@ -1,5 +1,8 @@
+import contextlib
 import os
+import shutil
 import sqlite3
+import tempfile
 from codecs import BOM_UTF8, BOM_UTF16_BE, BOM_UTF16_LE, BOM_UTF32_BE, BOM_UTF32_LE
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,6 +61,31 @@ def _open_sqlite_snapshot(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def open_browser_history_snapshot(history_db: str | Path) -> sqlite3.Connection:
+    """Copy a Chromium ``History`` database into memory, also while the browser is running.
+
+    Chromium holds the file in SQLite's exclusive locking mode, so SQLite cannot read it:
+    a query raises "database is locked" and ``backup()`` retries without a limit. The files
+    are copied instead, with the rollback journal or WAL, so that SQLite can undo
+    uncommitted changes or add rows that are not in the main file yet. The copy is not
+    atomic, so a write by the browser during it can leave the copy inconsistent.
+    """
+    conn = sqlite3.connect(":memory:")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "History"
+            shutil.copyfile(history_db, copy)
+            for suffix in ("-journal", "-wal"):
+                with contextlib.suppress(FileNotFoundError):
+                    shutil.copyfile(f"{history_db}{suffix}", f"{copy}{suffix}")
+            with contextlib.closing(sqlite3.connect(copy)) as copy_conn:
+                copy_conn.backup(conn)
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
 class ChromeHistoryReader(BaseReader):
     """
     Chrome/Brave browser history reader that extracts browsing data from SQLite database.
@@ -84,15 +112,9 @@ class ChromeHistoryReader(BaseReader):
             print(f"⚠️ Browser history database not found at: {history_db_path}")
             return docs
 
-        source_conn = None
         conn = None
         try:
-            # SQLite's backup API captures committed rows from the main database and its WAL
-            # while keeping the live browser database untouched.
-            source_uri = f"{Path(history_db_path).resolve().as_uri()}?mode=ro"
-            source_conn = sqlite3.connect(source_uri, uri=True)
-            conn = sqlite3.connect(":memory:")
-            source_conn.backup(conn)
+            conn = open_browser_history_snapshot(history_db_path)
             cursor = conn.cursor()
 
             query = """
@@ -133,8 +155,6 @@ class ChromeHistoryReader(BaseReader):
         finally:
             if conn is not None:
                 conn.close()
-            if source_conn is not None:
-                source_conn.close()
 
         return docs
 

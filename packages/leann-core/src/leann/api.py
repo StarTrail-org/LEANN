@@ -400,11 +400,23 @@ class PassageManager:
         for passage_file, offset_map in self.offset_maps.items():
             try:
                 offset = offset_map[passage_id]
-                with open(passage_file, encoding="utf-8") as f:
-                    f.seek(offset)
-                    return json.loads(f.readline())
             except KeyError:
                 continue
+            # The offsets are read once, but the file is opened for every lookup. After an
+            # update rewrites the file, an offset can point inside a line or at another passage.
+            try:
+                with open(passage_file, encoding="utf-8") as f:
+                    f.seek(offset)
+                    passage = json.loads(f.readline())
+            except ValueError:  # JSONDecodeError or UnicodeDecodeError
+                passage = None
+            if passage is None or str(passage.get("id", passage_id)) != passage_id:
+                raise RuntimeError(
+                    f"Passage {passage_id!r} is no longer where the index recorded it in "
+                    f"{passage_file}. The index was probably updated after it was opened: "
+                    "create a new LeannSearcher to read the updated index."
+                )
+            return passage
         raise KeyError(f"Passage ID not found: {passage_id}")
 
     def filter_search_results(

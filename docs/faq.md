@@ -59,6 +59,8 @@ See [Configuration Guide: LM Studio Auto-Detection](configuration-guide.md#lm-st
 
 ## 5. `leann build` fails with `Security Violation [pathsec.open]: refusing multiply-linked file` (Linux)
 
+This affects `0.3.9` and earlier. Later releases do not read these files, so upgrading is a fix as well.
+
 uv installs packages by **hardlinking** files from its cache into the environment by default. Recent nltk releases ship a hardened file loader (`nltk/pathsec.py`) that refuses to open multiply-linked files (`st_nlink > 1`, CWE-59 guard) - and llama-index, which LEANN uses for document parsing, loads its bundled nltk stopwords through exactly that path. The result on an uv-installed LEANN:
 
 ```text
@@ -78,6 +80,8 @@ UV_LINK_MODE=copy uv tool install --reinstall leann-core --with leann
 `--reinstall` matters: without it uv leaves the already-hardlinked packages in place (satisfied requirements are skipped, and `uv tool install` refuses to overwrite an existing tool), so the error persists. pip installs are unaffected (pip copies by default).
 
 ## 6. `leann build` fails with `Resource 'stopwords' not found` after `NLTK will not read data from ...` warnings (Linux)
+
+This affects `0.3.9` and earlier, as above.
 
 The same hardened nltk loader also refuses data directories that other accounts could write to. llama-index keeps its nltk data inside the environment (`site-packages/llama_index/core/_static/nltk_cache`), so an environment created under a group-writable umask (`umask 002`, the default on many Linux distributions) or inside a group-writable directory trips it when documents are chunked:
 
