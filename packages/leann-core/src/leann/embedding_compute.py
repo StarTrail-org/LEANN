@@ -7,6 +7,7 @@ Preserves all optimization parameters to ensure performance
 import json
 import logging
 import os
+import shutil
 import subprocess
 import time
 from typing import Any, Optional, Protocol, cast
@@ -312,8 +313,9 @@ def _query_lmstudio_context_limit(model_name: str, base_url: str) -> Optional[in
 
         # Try to get npm global root (works with nvm, brew node, etc.)
         try:
+            # On Windows npm is npm.cmd, which subprocess only finds by its full path
             npm_root = subprocess.run(
-                ["npm", "root", "-g"],
+                [shutil.which("npm") or "npm", "root", "-g"],
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -323,7 +325,7 @@ def _query_lmstudio_context_limit(model_name: str, base_url: str) -> Optional[in
                 # Append to existing NODE_PATH if present
                 existing_node_path = env.get("NODE_PATH", "")
                 env["NODE_PATH"] = (
-                    f"{global_modules}:{existing_node_path}"
+                    f"{global_modules}{os.pathsep}{existing_node_path}"
                     if existing_node_path
                     else global_modules
                 )
