@@ -1,0 +1,8 @@
+streamlit>=1.42,<2
+leann-core==0.3.9
+leann-backend-hnsw==0.3.9
+PyPDF2>=3.0.0,<4
+boto3>=1.35,<2
+astchunk>=0.1.0
+pandas>=2,<3
+scikit-learn>=1.4,<2

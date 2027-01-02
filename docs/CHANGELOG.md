@@ -361,9 +361,15 @@ dropped and the wheel floor moved with it.
 - `OpenAIChat` now sends them `max_completion_tokens` and `temperature=1.0`, as it already
   does for the o-series. Other models are unchanged.
 
-## 2026-12-08: `--thinking-budget` applies to GPT-5 models
+## 2026-12-31: Added a guided LEANN evaluator lab
 
-- `leann ask --llm openai` with a `gpt-5*` model dropped `--thinking-budget` and only logged a
-  warning that the model may not support reasoning.
-- `OpenAIChat` now sends `reasoning_effort` to GPT-5 reasoning models, as it already does for
-  the o-series. The non-reasoning `gpt-5*-chat-latest` variants are unchanged.
+- Added an interactive Streamlit walkthrough that builds the curated LEANN sample and
+  explains parsing, AST-aware chunking, embeddings, HNSW, selective recomputation,
+  hybrid retrieval, optional RAG, and labeled source-level evaluation using measured run
+  artifacts.
+- Added OIDC-gated private uploads with per-user S3 persistence, source integrity checks,
+  explicit generation-provider consent, and deployment/privacy limitations.
+- Warmed the embedding worker before evaluator searches; kept direct-embedding fallback
+  usable on Windows consoles by removing non-ASCII status output.
+- Public hosting is not configured by this change and still requires identity, storage,
+  and hosting credentials.

@@ -333,8 +333,8 @@ class BaseSearcher(LeannBackendSearcherInterface, ABC):
 
                 return embedding
             except Exception as e:
-                print(f"⚠️ Embedding server failed: {e}")
-                print("⏭️ Falling back to direct model loading...")
+                print(f"Embedding server failed: {e}")
+                print("Falling back to direct model loading...")
 
         # Fallback to direct computation
         from .embedding_compute import compute_embeddings
