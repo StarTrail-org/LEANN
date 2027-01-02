@@ -306,6 +306,7 @@ Below is a list of base URLs for common providers to get you started.
 | **llama.cpp** | `http://localhost:8080/v1`  |
 | **SGLang** | `http://localhost:30000/v1` |
 | **Rapid-MLX** (Apple Silicon) | `http://localhost:8000/v1` |
+| **dory2-metal** (Apple Silicon) | `http://localhost:8427/v1` |
 | **LiteLLM** | `http://localhost:4000`     |
 
 -----
