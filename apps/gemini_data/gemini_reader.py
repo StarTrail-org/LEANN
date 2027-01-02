@@ -1,5 +1,6 @@
 import json
 import logging
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -46,10 +47,16 @@ class GeminiReader:
                 print(f"Error reading memory file: {e}")
 
         # 2. Find Session Files
-        # Legacy JSON sessions
-        session_files = list(history_path.glob("session-*.json"))
-        # New JSONL sessions
-        session_files.extend(list(history_path.glob("session-*.jsonl")))
+        session_files = []
+        # Gemini CLI writes them to tmp/<project>/chats
+        for folder in ("", "tmp/*/chats/"):
+            session_files.extend(history_path.glob(f"{folder}session-*.jsonl"))
+            # Resuming a legacy JSON session copies it to a JSONL file of the same name
+            session_files.extend(
+                path
+                for path in history_path.glob(f"{folder}session-*.json")
+                if not path.with_suffix(".jsonl").exists()
+            )
         # Checkpoints
         session_files.extend(list(history_path.glob("checkpoint-*.json")))
 
@@ -97,23 +104,14 @@ class GeminiReader:
         if isinstance(data, dict):
             # Check for 'messages' key (standard format)
             if "messages" in data:
-                for msg in data["messages"]:
-                    role = msg.get("role", "unknown")
-                    content = msg.get("content", "")
-                    if content:
-                        messages.append(f"{role.upper()}: {content}")
+                messages = self._format_messages(data["messages"])
             # Check for 'parts' key (checkpoint format sometimes)
             elif "parts" in data:
                 messages.append(f"Saved Session Content: {data['parts']}")
 
         # Handle list format (some older array-based sessions)
         elif isinstance(data, list):
-            for item in data:
-                if isinstance(item, dict):
-                    role = item.get("role", "unknown")
-                    content = item.get("content", "") or item.get("parts", "")
-                    if content:
-                        messages.append(f"{role.upper()}: {content}")
+            messages = self._format_messages(data)
 
         if not messages:
             return ""
@@ -122,28 +120,49 @@ class GeminiReader:
 
     def _parse_jsonl_session(self, file_path: Path) -> str:
         """Parse JSONL session file."""
-        messages = []
-        try:
-            with open(file_path, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        data = json.loads(line)
-                        # Skip metadata lines if they don't have content
-                        if "role" in data and "content" in data:
-                            messages.append(f"{data['role'].upper()}: {data['content']}")
-                        elif "parts" in data:  # sometimes parts is used
-                            messages.append(
-                                f"{data.get('role', 'unknown').upper()}: {data['parts']}"
-                            )
-                    except json.JSONDecodeError:
-                        continue
-        except Exception:
+        # Gemini CLI only appends to the file. A message that changes is written again under
+        # the same id. Records that drop messages (rewind, compression) are ignored, because
+        # what was said stays worth finding.
+        messages: dict[Any, dict[str, Any]] = {}
+        with open(file_path, encoding="utf-8", errors="replace") as f:
+            for number, line in enumerate(f):
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                # Older versions also saved the whole conversation in one record
+                for msg in (record.get("$set") or record).get("messages") or [record]:
+                    if isinstance(msg, dict):
+                        messages[msg.get("id", number)] = msg
+
+        formatted = self._format_messages(messages.values())
+        if not formatted:
             return ""
 
-        if not messages:
-            return ""
+        return f"File: {file_path.name}\n\n" + "\n\n".join(formatted)
 
-        return f"File: {file_path.name}\n\n" + "\n\n".join(messages)
+    def _format_messages(self, messages: Iterable[Any]) -> list[str]:
+        """Format the messages of the user and the model as 'ROLE: text'."""
+        formatted = []
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            role = msg.get("role") or msg.get("type") or "unknown"
+            text = self._extract_text(msg.get("content") or msg.get("parts"))
+            if role in ("info", "warning", "error") or not text.strip():
+                continue
+            # Context that the CLI adds to the conversation, not something the user wrote
+            if text.lstrip().startswith(("<session_context>", "<hook_context>")):
+                continue
+            formatted.append(f"{role.upper()}: {text}")
+        return formatted
+
+    def _extract_text(self, content: Any) -> str:
+        """Return the text of a string, a part, or a list of them."""
+        if isinstance(content, list):
+            return "".join(self._extract_text(part) for part in content)
+        if isinstance(content, dict):
+            content = content.get("text")
+        return content if isinstance(content, str) else ""
