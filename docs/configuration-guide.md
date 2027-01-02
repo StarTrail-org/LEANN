@@ -294,6 +294,16 @@ leann build my-docs \
 
 **Note:** This is completely optional. LEANN works perfectly fine without the SDK using the built-in token limit registry.
 
+**If detection keeps falling back to the registry:** the query runs `node` as a
+subprocess and gives it 10 seconds, which covers Node's startup plus the model
+load that LM Studio performs to report its context length. A large model on a
+slow machine can need longer, and overshooting looks exactly like "SDK
+unavailable" — a quiet fallback to the registry. Raise the budget with:
+
+```bash
+export LEANN_LMSTUDIO_TIMEOUT=60  # seconds; default 10
+```
+
 ## Index Selection: Matching Your Scale
 
 ### HNSW (Hierarchical Navigable Small World)

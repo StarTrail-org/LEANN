@@ -136,6 +136,33 @@ class TestLMStudioBridge:
 
         assert limit is None, "Should return None on timeout"
 
+    def test_query_lmstudio_timeout_is_configurable(self, monkeypatch):
+        """LEANN_LMSTUDIO_TIMEOUT raises the Node.js deadline above the 10s default.
+
+        Loading a model through the SDK can take far longer than ten seconds on a
+        slow machine, and overshooting it looks like "no context length" rather
+        than "too slow", so the budget has to be adjustable.
+        """
+        seen = {}
+
+        def mock_run(*args, **kwargs):
+            seen["timeout"] = kwargs.get("timeout")
+            mock_result = Mock()
+            mock_result.returncode = 0
+            mock_result.stdout = '{"contextLength": 8192, "identifier": "test-model"}'
+            mock_result.stderr = ""
+            return mock_result
+
+        monkeypatch.setattr("subprocess.run", mock_run)
+        monkeypatch.setenv("LEANN_LMSTUDIO_TIMEOUT", "45")
+
+        limit = _query_lmstudio_context_limit(
+            model_name="test-model", base_url="ws://localhost:1234"
+        )
+
+        assert limit == 8192
+        assert seen["timeout"] == 45, "Should honor LEANN_LMSTUDIO_TIMEOUT"
+
     def test_query_lmstudio_invalid_json(self, monkeypatch):
         """Verify graceful fallback when response is invalid JSON.
 
@@ -350,13 +377,18 @@ class TestLMStudioBridge:
         assert adversarial_model not in js_code
         assert node_cmd[3:] == ["--", adversarial_url, adversarial_model]
 
-    def test_query_lmstudio_real_node_handles_special_chars_safely(self, monkeypatch, tmp_path):
+    def test_query_lmstudio_real_node_handles_special_chars_safely(
+        self, monkeypatch, tmp_path, caplog
+    ):
         """Execute the real Node.js script against a stub SDK with adversarial inputs."""
         import json
+        import logging
         import shutil
 
         if shutil.which("node") is None:
             pytest.skip("node is not installed")
+
+        caplog.set_level(logging.DEBUG, logger="leann.embedding_compute")
 
         sdk_dir = tmp_path / "node_modules" / "@lmstudio" / "sdk"
         sdk_dir.mkdir(parents=True)
@@ -387,6 +419,11 @@ module.exports = {{ LMStudioClient }};
         )
 
         monkeypatch.setenv("NODE_PATH", str(tmp_path / "node_modules"))
+        # The bridge's 10s default is a cold-start budget, not a property under
+        # test here: a loaded windows-2022 runner spent all ten seconds getting
+        # Node up, so the bridge returned None and this test failed spuriously.
+        # The stub replies immediately, so a high ceiling never costs wall time.
+        monkeypatch.setenv("LEANN_LMSTUDIO_TIMEOUT", "120")
         adversarial_url = "ws://localhost:1234/'\\n; throw new Error('pwned'); //"
         adversarial_model = "--evil'; throw new Error('pwned'); \\\\"
 
@@ -394,7 +431,9 @@ module.exports = {{ LMStudioClient }};
             model_name=adversarial_model, base_url=adversarial_url
         )
 
-        assert limit == 8192
+        # The bridge swallows every failure, so surface its debug log: without it
+        # a regression here reads only as "assert None == 8192".
+        assert limit == 8192, f"bridge returned {limit!r}; debug log: {caplog.text!r}"
         received = json.loads(record_file.read_text(encoding="utf-8"))
         assert received == {"baseUrl": adversarial_url, "modelName": adversarial_model}
 
