@@ -120,7 +120,7 @@ uv pip install leann
 
 > **macOS note:** prebuilt wheels require **macOS 15 or later** on Apple Silicon (`macosx_15_0_arm64`), and macOS 15 or later on Intel. Releases after `0.3.9` no longer ship a `macosx_14_0_arm64` wheel, because GitHub retired the macOS 14 runner and the replacement runner's system libraries (`libomp`, `libzmq`, `libsodium`) carry a 15.0 minimum, so a 14.0-tagged wheel cannot honestly be produced. On macOS 14, either pin the last release that ships one, `uv pip install 'leann==0.3.9'`, or build from source (below). `0.3.9` has `macosx_14_0_arm64` wheels for Python 3.10 through 3.14.
 
-> **Linux note:** if a later `leann build` fails with `Security Violation [pathsec.open]: refusing multiply-linked file`, reinstall with `UV_LINK_MODE=copy uv pip install --reinstall ...` (or `UV_LINK_MODE=copy uv tool install --reinstall ...`) - uv's default hardlink installs trip nltk's hardened file loader bundled with llama-index. If it instead fails with `Resource 'stopwords' not found` after `NLTK will not read data from ...` warnings, the environment is group-writable: `export NLTK_DATA=` a private directory (`mkdir -m 700`). Details in the [FAQ](docs/faq.md).
+> **Linux note:** on `0.3.9` and earlier, if a later `leann build` fails with `Security Violation [pathsec.open]: refusing multiply-linked file`, reinstall with `UV_LINK_MODE=copy uv pip install --reinstall ...` (or `UV_LINK_MODE=copy uv tool install --reinstall ...`) - uv's default hardlink installs trip nltk's hardened file loader bundled with llama-index. If it instead fails with `Resource 'stopwords' not found` after `NLTK will not read data from ...` warnings, the environment is group-writable: `export NLTK_DATA=` a private directory (`mkdir -m 700`). Details in the [FAQ](docs/faq.md).
 
 <!--
 > Low-resource? See "Low-resource setups" in the [Configuration Guide](docs/configuration-guide.md#low-resource-setups). -->
@@ -403,7 +403,7 @@ LEANN_LLM_DEVICE             # GPU for HFChat LLM (e.g., cuda:1, or "cuda" for m
 
 # LLM Parameters (Text generation models)
 --llm TYPE                   # LLM backend: openai, ollama, hf, or anthropic (default: openai)
---llm-model MODEL            # Model name (default: gpt-4o) e.g., gpt-4o-mini, llama3.2:1b, Qwen/Qwen2.5-1.5B-Instruct
+--llm-model MODEL            # Model name (default: gpt-6-luna) e.g., gpt-6.2-sol, llama3.2:1b, Qwen/Qwen2.5-1.5B-Instruct
 --thinking-budget LEVEL      # Thinking budget for reasoning models: low/medium/high (supported by o3, o3-mini, GPT-Oss:20b, and other reasoning models)
 
 # Search Parameters
@@ -939,6 +939,10 @@ Once your iMessage conversations are indexed, you can search with queries like:
 </details>
 
 ### MCP Integration: RAG on Live Data from Any Platform
+
+**Web documents:** [Filter Context.dev results by domain, language and date](docs/contextdev.md)
+with `python -m apps.contextdev_data`. Export summaries to Markdown for `leann build`
+using `CONTEXT_DEV_API_KEY`.
 
 **Web documents:** [Search and fetch with Parallel Search MCP](docs/parallel-mcp.md)
 without an API key: `python -m apps.parallel_rag` searches, indexes, and answers in one

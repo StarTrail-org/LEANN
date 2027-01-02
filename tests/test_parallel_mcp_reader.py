@@ -136,6 +136,40 @@ def test_structured_output_and_invalid_json():
         reader._tool_payload(result)
 
 
+def test_string_warnings_logged_without_error(caplog):
+    result = SimpleNamespace(
+        isError=False,
+        structuredContent={
+            "results": [],
+            "warnings": ["rate limit approaching", {"message": "ok"}],
+        },
+        content=[],
+    )
+    with caplog.at_level("WARNING"):
+        assert reader._tool_payload(result)["results"] == []
+    assert "Parallel MCP: rate limit approaching" in caplog.text
+    assert "Parallel MCP: ok" in caplog.text
+
+
+def test_null_errors_and_null_excerpts_handled(monkeypatch):
+    first = item("https://example.com/one", "Search fallback")
+    second = {"url": "https://example.com/two", "title": "No excerpts", "excerpts": None}
+    install_server(
+        monkeypatch,
+        {"results": [first, second]},
+        {
+            "results": [{"url": first["url"], "title": "Fetched title", "excerpts": None}],
+            "errors": None,
+        },
+    )
+    documents = asyncio.run(
+        reader.ParallelMCPReader().read_web_data("Research", ["web sources"], 2, True)
+    )
+    assert len(documents) == 1
+    assert documents[0]["text"] == "Search fallback"
+    assert documents[0]["metadata"]["title"] == "Fetched title"
+
+
 @pytest.mark.parametrize(
     "objective,queries,limit", [("", ["x"], 1), ("x", [], 1), ("x", [" "], 1), ("x", ["y"], 21)]
 )

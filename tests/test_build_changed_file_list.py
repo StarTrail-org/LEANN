@@ -101,6 +101,29 @@ def test_a_temporarily_unreadable_file_keeps_its_indexed_passages(
     assert build(*paths) == ["alpha"]
 
 
+def test_watch_tracks_a_named_file_beside_a_directory_after_deletion(build, tmp_path, monkeypatch):
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    _write(memory, today="current")
+    (memo,) = _write(tmp_path, MEMORY="obsolete")
+    assert build(memo, memory) == ["current", "obsolete"]
+
+    cli = LeannCLI()
+    monkeypatch.setattr(cli, "register_project_dir", lambda: None)
+    args = cli.create_parser().parse_args(["watch", "proj", "--once"])
+    passages = cli.indexes_dir / "proj" / "documents.leann.passages.jsonl"
+
+    def watch():
+        asyncio.run(cli.watch_index(args))
+        lines = passages.read_text(encoding="utf-8").splitlines()
+        return sorted(json.loads(line)["text"] for line in lines)
+
+    memo.unlink()
+    assert watch() == ["current"]
+    memo.write_text("revised", encoding="utf-8")
+    assert watch() == ["current", "revised"]
+
+
 def test_an_edited_file_named_alone_replaces_its_old_passages(build, backend, tmp_path):
     if backend != "ivf":
         pytest.skip("HNSW cannot remove passages in place")

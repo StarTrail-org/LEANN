@@ -3,6 +3,7 @@
 import argparse
 import io
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -209,8 +210,15 @@ def handle_search(request_id, args):
         meta = r.get("metadata", {})
         file_path = meta.get("file_path") or meta.get("source", "unknown")
         score = r.get("score", 0)
-        text = r.get("text", "").strip()
-        formatted.append(f"### Result {i} — {file_path} (score: {score:.3f})\n```\n{text}\n```")
+        text = r.get("text", "")
+        # Keep indentation and use a fence longer than any inside the snippet.
+        longest = max((len(run) for run in re.findall(r"`{3,}", text)), default=2)
+        fence = "`" * (longest + 1)
+        if not text.endswith("\n"):
+            text += "\n"
+        formatted.append(
+            f"### Result {i} — {file_path} (score: {score:.3f})\n{fence}\n{text}{fence}"
+        )
 
     header = f"Found {len(results)} results for '{query}':\n"
     return _make_result(request_id, header + "\n\n".join(formatted))
@@ -260,6 +268,18 @@ def handle_build(request_id, args):
                 cmd.extend([f"--embedding-model={existing_model}"])
             if existing_mode:
                 cmd.extend([f"--embedding-mode={existing_mode}"])
+
+            # An update must embed new passages the same way as existing ones.
+            # Only forward templates, never credentials from embedding_options.
+            options = meta.get("embedding_options")
+            if isinstance(options, dict):
+                shared = options.get("prompt_template")
+                document = options.get("build_prompt_template") or shared
+                if document:
+                    cmd.append(f"--embedding-prompt-template={document}")
+                if "query_prompt_template" in options or "build_prompt_template" in options:
+                    query = options.get("query_prompt_template", shared)
+                    cmd.append(f"--query-prompt-template={query or ''}")
         except (OSError, ValueError):
             pass
     cmd.extend([f"--backend-name={backend or 'ivf'}"])

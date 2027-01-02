@@ -89,7 +89,7 @@ The thinking budget parameter is properly propagated through the LEANN architect
 leann ask my-index --llm ollama --model gpt-oss:20b --thinking-budget high
 
 # Medium reasoning for balanced performance
-leann ask my-index --llm openai --model gpt-4o --thinking-budget medium
+leann ask my-index --llm openai --model gpt-6-luna --thinking-budget medium
 
 # Low reasoning for fast responses
 leann ask my-index --llm ollama --model gpt-oss:20b --thinking-budget low
@@ -101,7 +101,7 @@ leann ask my-index --llm ollama --model gpt-oss:20b --thinking-budget low
 python apps/email_rag.py --llm ollama --llm-model gpt-oss:20b --thinking-budget high
 
 # Document RAG with medium reasoning
-python apps/document_rag.py --llm openai --llm-model gpt-4o --thinking-budget medium
+python apps/document_rag.py --llm openai --llm-model gpt-6-luna --thinking-budget medium
 ```
 
 ## Supported Models

@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from leann.cli import LeannCLI
+from leann.registry import register_project_directory
 
 
 def test_reconstruct_build_args_replays_stored_build_config(tmp_path, monkeypatch):
@@ -458,3 +459,41 @@ def test_rebuild_follows_an_update_that_asks_for_no_recompute(
 
     replayed = cli.create_parser().parse_args(cli._reconstruct_build_args("sample", force=True))
     assert replayed.recompute is recompute
+
+
+@pytest.mark.parametrize("command", [["rebuild", "notes"], ["watch", "notes", "--once"]])
+def test_rebuild_and_watch_update_the_index_of_another_project(tmp_path, monkeypatch, command):
+    """An index found in another registered project is updated there, not copied to the cwd."""
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    project = tmp_path / "project"
+    docs_root = project / "docs"
+    docs_root.mkdir(parents=True)
+    (docs_root / "a.md").write_text("first note", encoding="utf-8")
+    index_dir = project / ".leann" / "indexes" / "notes"
+    index_dir.mkdir(parents=True)
+    (index_dir / "documents.leann.meta.json").write_text(
+        json.dumps({"backend_name": "hnsw"}), encoding="utf-8"
+    )
+    (index_dir / "sync_roots.json").write_text(
+        json.dumps({"directories": [str(docs_root)], "ignore_patterns": ["**/.*"]}),
+        encoding="utf-8",
+    )
+    register_project_directory(project)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    cli = LeannCLI()
+    built: list[Path] = []
+
+    async def fake_build_index(args):
+        built.append(Path(cli.get_index_path(args.index_name)).parent)
+        cli.register_project_dir()
+
+    monkeypatch.setattr(cli, "build_index", fake_build_index)
+    asyncio.run(cli.run(cli.create_parser().parse_args(command)))
+
+    assert [path.resolve() for path in built] == [index_dir.resolve()]
+    registered = json.loads((home / ".leann" / "projects.json").read_text(encoding="utf-8"))
+    assert registered == [str(project.resolve())]
