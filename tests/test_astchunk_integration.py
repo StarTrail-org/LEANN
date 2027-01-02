@@ -322,7 +322,7 @@ class MathUtils:
                 result = subprocess.run(
                     cmd,
                     capture_output=True,
-                    text=True,
+                    encoding="utf-8",
                     timeout=300,  # 5 minutes
                     env=env,
                 )
@@ -364,7 +364,9 @@ class MathUtils:
             env["TOKENIZERS_PARALLELISM"] = "false"
 
             try:
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=env)
+                result = subprocess.run(
+                    cmd, capture_output=True, encoding="utf-8", timeout=300, env=env
+                )
 
                 # Should succeed
                 assert result.returncode == 0, f"Command failed: {result.stderr}"
