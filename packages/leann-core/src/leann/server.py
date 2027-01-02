@@ -18,7 +18,7 @@ import asyncio
 import os
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel as _BaseModel
 from pydantic import Field as _Field
@@ -29,12 +29,16 @@ from .cli import LeannCLI
 
 class SearchRequest(_BaseModel):
     query: str
-    top_k: int = 5
-    complexity: int = 64
-    beam_width: int = 1
-    prune_ratio: float = 0.0
+    # Bounds mirror LeannSearcher.search(): counts are positive, and
+    # prune_ratio is documented there as a ratio in 0.0-1.0. Without them a
+    # negative top_k reaches the BM25 query as LIMIT -1 (every match) and an
+    # out-of-range prune_ratio or unknown strategy reaches the backend.
+    top_k: int = _Field(default=5, ge=1)
+    complexity: int = _Field(default=64, ge=1)
+    beam_width: int = _Field(default=1, ge=1)
+    prune_ratio: float = _Field(default=0.0, ge=0.0, le=1.0)
     recompute_embeddings: bool = True
-    pruning_strategy: str = "global"
+    pruning_strategy: Literal["global", "local", "proportional"] = "global"
     use_grep: bool = False
     # Same shape as LeannSearcher.search(): {"field": {"operator": value}}.
     metadata_filters: dict[str, dict[str, Any]] | None = None
@@ -189,7 +193,7 @@ def create_app():
                     beam_width=body.beam_width,
                     prune_ratio=body.prune_ratio,
                     recompute_embeddings=body.recompute_embeddings,
-                    pruning_strategy=body.pruning_strategy,  # type: ignore[arg-type]
+                    pruning_strategy=body.pruning_strategy,
                     use_grep=body.use_grep,
                     metadata_filters=body.metadata_filters,
                     vector_weight=body.vector_weight,
