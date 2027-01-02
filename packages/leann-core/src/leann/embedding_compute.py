@@ -1243,17 +1243,20 @@ def compute_embeddings_ollama(
             if any(emb in base_name for emb in ["embed", "bge", "minilm", "e5"]):
                 embedding_models.append(model)
 
-        # Check if model exists (handle versioned names) and resolve to full name
+        # Check if model exists (handle versioned names) and resolve to full name.
+        # Ollama reads a name without a tag as ":latest" and lists the newest model first, so
+        # taking the first tag listed would switch models when another tag is pulled.
         resolved_model_name = None
-        for name in model_names:
-            # Exact match
-            if model_name == name:
-                resolved_model_name = name
-                break
-            # Match without version tag (use the versioned name)
-            elif model_name == name.split(":")[0]:
-                resolved_model_name = name
-                break
+        if model_name in model_names:
+            resolved_model_name = model_name
+        elif f"{model_name}:latest" in model_names:
+            resolved_model_name = f"{model_name}:latest"
+        else:
+            # No ":latest" installed: use a tag that is
+            for name in model_names:
+                if model_name == name.rsplit(":", 1)[0]:
+                    resolved_model_name = name
+                    break
 
         if not resolved_model_name:
             error_msg = f"❌ Model '{model_name}' not found in local Ollama.\n\n"
