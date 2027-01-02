@@ -332,9 +332,9 @@ leann build my-docs \
 
 **OpenAI** (`--llm openai`)
 - **Pros**: Best quality, consistent performance, no local resources needed
-- **Cons**: Costs money ($0.15-2.5 per million tokens), requires internet, data privacy concerns
-- **Models**: `gpt-4o-mini` (fast, cheap), `gpt-4o` (best quality), `o3` (reasoning), `o3-mini` (reasoning, cheaper)
-- **Thinking Budget**: Use `--thinking-budget low/medium/high` for o-series and GPT-5/GPT-6 reasoning models (o3, o3-mini, o4-mini, gpt-5, gpt-6-luna)
+- **Cons**: Costs money ($0.1-2 per million input tokens), requires internet, data privacy concerns
+- **Models**: `gpt-6-luna` (default; fast, cheap), `gpt-6.2-sol` (best quality)
+- **Thinking Budget**: Use `--thinking-budget low/medium/high` for reasoning models such as the ones above
 - **Note**: Our current default, but we recommend switching to Ollama for most use cases
 
 **Ollama** (`--llm ollama`)
@@ -351,16 +351,16 @@ leann build my-docs \
 **LiteLLM** (`--llm litellm`)
 - **Pros**: One provider for 100+ backends (OpenAI, Anthropic, Gemini, Bedrock, Vertex, Azure, Groq, OpenRouter, ...) via a single interface; the model prefix picks the backend
 - **Cons**: Requires the optional dependency (`pip install "leann-core[litellm]"`)
-- **Models**: prefix the model with its provider, e.g. `gpt-4o` (OpenAI), `anthropic/claude-haiku-4-5`, `gemini/gemini-3.5-flash-lite`, `openrouter/meta-llama/llama-3.1-70b-instruct`
+- **Models**: prefix the model with its provider, e.g. `openai/gpt-6-luna` (OpenAI), `anthropic/claude-haiku-4-5`, `gemini/gemini-3.5-flash-lite`, `openrouter/meta-llama/llama-3.1-70b-instruct`
 - **Credentials**: reads each provider's own env var automatically (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...). To route through a self-hosted LiteLLM proxy instead, pass `--api-base http://localhost:4000 --api-key <virtual-key>` (or set `LITELLM_BASE_URL` / `LITELLM_API_KEY`)
 - **Thinking Budget**: `--thinking-budget low/medium/high` maps to LiteLLM's unified `reasoning_effort` and is dropped for models that don't reason
 
 ```bash
 # Ask via LiteLLM, routing to Anthropic (reads ANTHROPIC_API_KEY):
-leann ask my-docs --llm litellm --llm-model anthropic/claude-haiku-4-5
+leann ask my-docs --llm litellm --model anthropic/claude-haiku-4-5
 
 # Or point at a self-hosted LiteLLM proxy:
-leann ask my-docs --llm litellm --llm-model gpt-4o \
+leann ask my-docs --llm litellm --model openai/gpt-6-luna \
   --api-base http://localhost:4000 --api-key sk-my-virtual-key
 ```
 
@@ -535,7 +535,7 @@ Every configuration choice involves trade-offs:
 | Embedding Model | `all-MiniLM-L6-v2` | `Qwen/Qwen3-Embedding-0.6B` |
 | Chunk Size | 512 tokens | 128 tokens |
 | Index Type | HNSW | DiskANN |
-| LLM | `qwen3:1.7b` | `gpt-4o` |
+| LLM | `qwen3:1.7b` | `gpt-6.2-sol` |
 
 The key is finding the right balance for your specific use case. Start small and simple, measure performance, then scale up only where needed.
 
