@@ -1874,6 +1874,24 @@ Examples:
             else TEXT_FILE_EXTRACTOR
         )
         all_documents = []
+        loaded_files: set[Path] = set()
+
+        def _add_documents(docs: list) -> int:
+            """Add the documents of one path, without files that an earlier path already loaded."""
+            new_docs = []
+            new_files = set()
+            for doc in docs:
+                if doc.metadata.get("file_path"):
+                    file_path = Path(doc.metadata["file_path"])
+                    # Like the sync snapshots, keep a symlink apart from the file it points to
+                    file_path = file_path.parent.resolve() / file_path.name
+                    if file_path in loaded_files:
+                        continue
+                    new_files.add(file_path)
+                new_docs.append(doc)
+            loaded_files.update(new_files)
+            all_documents.extend(new_docs)
+            return len(new_docs)
 
         # Helper to detect hidden path components
         def _path_has_hidden_segment(p: Path) -> bool:
@@ -1919,8 +1937,7 @@ Examples:
                             for doc in file_docs:
                                 if not doc.metadata.get("source"):
                                     doc.metadata["source"] = doc.metadata.get("file_path", "")
-                            all_documents.extend(file_docs)
-                            loaded_count += len(file_docs)
+                            loaded_count += _add_documents(file_docs)
                         except Exception as e:
                             print(f"    ❌ Warning: Could not load file {file_path}: {e}")
                     if loaded_count:
@@ -2051,8 +2068,8 @@ Examples:
                 else:
                     raise e
 
-            all_documents.extend(documents)
-            print(f"Loaded {len(documents)} documents from {docs_dir}")
+            added = _add_documents(documents)
+            print(f"Loaded {added} documents from {docs_dir}")
 
         documents = all_documents
 
