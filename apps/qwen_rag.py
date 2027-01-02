@@ -1,6 +1,6 @@
 """
 Qwen Code RAG example.
-Indexes and searches Qwen Code CLI history (~/.qwen-code).
+Indexes and searches Qwen Code CLI history (~/.qwen).
 """
 
 import sys
@@ -32,8 +32,8 @@ class QwenRAG(BaseRAGExample):
         group.add_argument(
             "--qwen-path",
             type=str,
-            default="~/.qwen-code",
-            help="Path to .qwen-code directory (default: ~/.qwen-code)",
+            default="~/.qwen",
+            help="Path to .qwen directory (default: ~/.qwen)",
         )
 
     async def load_data(self, args) -> list[dict[str, Any]]:
@@ -44,7 +44,7 @@ class QwenRAG(BaseRAGExample):
         documents = reader.load_data(history_dir=args.qwen_path, max_count=args.max_items)
 
         if not documents:
-            print("No documents found! Check if ~/.qwen-code exists and has history.")
+            print("No documents found! Check if ~/.qwen exists and has history.")
             return []
 
         # Convert dicts to Document objects for chunking
