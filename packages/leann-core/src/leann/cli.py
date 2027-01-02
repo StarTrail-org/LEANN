@@ -11,21 +11,17 @@ import re
 import sys
 import time
 import uuid
+from functools import cached_property
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import TYPE_CHECKING, Any, Optional, Union
 
-from llama_index.core import SimpleDirectoryReader
-from llama_index.core.node_parser import SentenceSplitter
-from llama_index.core.readers.file.base import default_file_metadata_func
 from tqdm import tqdm
 
 from .api import Fts5BM25Index, LeannBuilder, LeannChat, LeannSearcher
 from .chat import ChatError
-from .chunking_utils import split_into_sentences
 from .embedding_server_manager import EmbeddingServerManager
 from .index_offsets import load_offset_map
 from .interactive_utils import create_cli_session
-from .readers import FallbackTextReader
 from .registry import DEFAULT_INDEX_SCAN_DEPTH, iter_index_meta_files, register_project_directory
 from .settings import (
     resolve_anthropic_base_url,
@@ -47,6 +43,13 @@ from .sync import (
     MerkleTree,
     parse_include_extensions,
 )
+
+# Every command imports this module, and importing llama-index takes longer than a search.
+# Only building an index needs it, so the functions that use it import it.
+if TYPE_CHECKING:
+    from llama_index.core.node_parser import SentenceSplitter
+
+    from .readers import FallbackTextReader
 
 
 class MetadataFilterError(ValueError):
@@ -85,7 +88,7 @@ def parse_metadata_filters(raw_filters: Optional[str]) -> Optional[dict[str, dic
 
 def _build_text_file_extractor(
     extensions: list[str] | None = None,
-) -> dict[str, FallbackTextReader]:
+) -> "dict[str, FallbackTextReader]":
     """Map plain-text extensions to a reader that preserves non-UTF-8 text.
 
     llama-index ships dedicated readers for a few extensions (e.g. .pdf,
@@ -97,6 +100,10 @@ def _build_text_file_extractor(
     from supported_suffix_fn() keeps this correct across llama-index
     versions. file_extractor values must be reader instances, not classes.
     """
+    from llama_index.core import SimpleDirectoryReader
+
+    from .readers import FallbackTextReader
+
     covered = set(SimpleDirectoryReader.supported_suffix_fn())
     if extensions is None:
         extensions = DEFAULT_INDEX_EXTENSIONS
@@ -108,11 +115,6 @@ class _CaseInsensitiveExtensions(frozenset):
 
     def __contains__(self, suffix: object) -> bool:
         return isinstance(suffix, str) and super().__contains__(suffix.lower())
-
-
-# Plain-text extensions read through FallbackTextReader so Latin-1 /
-# Windows-1252 files keep their accented characters (issue #483).
-TEXT_FILE_EXTRACTOR = _build_text_file_extractor()
 
 
 def _overlap_covers(previous: str, chunk: str, first_line: str) -> bool:
@@ -366,8 +368,14 @@ class LeannCLI:
         self.indexes_dir = Path.cwd() / ".leann" / "indexes"
         self.indexes_dir.mkdir(parents=True, exist_ok=True)
 
-        # Default parser for documents
-        self.node_parser = SentenceSplitter(
+    @cached_property
+    def node_parser(self) -> "SentenceSplitter":
+        """Default parser for documents."""
+        from llama_index.core.node_parser import SentenceSplitter
+
+        from .chunking_utils import split_into_sentences
+
+        return SentenceSplitter(
             chunk_size=256,
             chunk_overlap=128,
             separator=" ",
@@ -375,8 +383,14 @@ class LeannCLI:
             chunking_tokenizer_fn=split_into_sentences,
         )
 
-        # Code-optimized parser
-        self.code_parser = SentenceSplitter(
+    @cached_property
+    def code_parser(self) -> "SentenceSplitter":
+        """Code-optimized parser."""
+        from llama_index.core.node_parser import SentenceSplitter
+
+        from .chunking_utils import split_into_sentences
+
+        return SentenceSplitter(
             chunk_size=512,  # Larger chunks for code context
             chunk_overlap=50,  # Less overlap to preserve function boundaries
             separator="\n",  # Split by lines for code
@@ -487,12 +501,11 @@ Examples:
             choices=["hnsw", "diskann", "ivf"],
             help="Backend to use (default: hnsw)",
         )
-        _default_model = _default_embedding_model()
         build_parser.add_argument(
             "--embedding-model",
             type=str,
-            default=_default_model,
-            help=f"Embedding model (default: {_default_model})",
+            help="Embedding model (default: BAAI/bge-base-en-v1.5 with an NVIDIA GPU, "
+            "sentence-transformers/all-MiniLM-L6-v2 otherwise)",
         )
         build_parser.add_argument(
             "--embedding-mode",
@@ -1826,6 +1839,8 @@ Examples:
         include_hidden: bool = False,
         args: Optional[dict[str, Any]] = None,
     ):
+        from llama_index.core import SimpleDirectoryReader
+
         # Handle both single path (string) and multiple paths (list) for backward compatibility
         if isinstance(docs_paths, str):
             docs_paths = [docs_paths]
@@ -1868,10 +1883,11 @@ Examples:
 
         code_extensions = parse_include_extensions(custom_file_types)
         # Explicit paths can include default types not listed in --file-types.
+        default_text_extractor = _build_text_file_extractor()
         text_extractor = (
-            TEXT_FILE_EXTRACTOR | _build_text_file_extractor(code_extensions)
+            default_text_extractor | _build_text_file_extractor(code_extensions)
             if custom_file_types
-            else TEXT_FILE_EXTRACTOR
+            else default_text_extractor
         )
         all_documents = []
 
@@ -1982,6 +1998,7 @@ Examples:
                     if text:
                         # Create a simple document structure
                         from llama_index.core import Document
+                        from llama_index.core.readers.file.base import default_file_metadata_func
 
                         # The same file name and dates as SimpleDirectoryReader gives other files
                         metadata = default_file_metadata_func(str(file_path))
@@ -1994,7 +2011,7 @@ Examples:
                         try:
                             default_docs = SimpleDirectoryReader(
                                 input_files=[str(file_path)],
-                                file_extractor=TEXT_FILE_EXTRACTOR,
+                                file_extractor=default_text_extractor,
                                 filename_as_id=True,
                             ).load_data()
                             documents.extend(default_docs)
@@ -2882,6 +2899,9 @@ Examples:
         print(f'   Usage: leann search {index_name} "query"')
 
     async def build_index(self, args):
+        if args.embedding_model is None:
+            args.embedding_model = _default_embedding_model()
+
         docs_paths = args.docs
         # Use current directory name if index_name not provided
         if args.index_name:
@@ -2916,7 +2936,7 @@ Examples:
 
         # Text beyond the embedding model's sequence limit is never embedded, so cap
         # chunk sizes to fit it (e.g. all-MiniLM-L6-v2 reads only 256 tokens).
-        from .chunking_utils import cap_chunk_size
+        from .chunking_utils import cap_chunk_size, split_into_sentences
         from .embedding_compute import get_model_token_limit
 
         embedding_options = self._build_embedding_options(args)
@@ -2947,6 +2967,8 @@ Examples:
                 f"⚠️  Adjusting code chunk overlap from {code_chunk_overlap} to {code_chunk_size - 1} (must be < chunk size)"
             )
             code_chunk_overlap = code_chunk_size - 1
+
+        from llama_index.core.node_parser import SentenceSplitter
 
         self.node_parser = SentenceSplitter(
             chunk_size=doc_chunk_size,

@@ -8,6 +8,7 @@ from typing import Any, cast
 import fitz
 import pytest
 from leann import chunking_utils, cli
+from llama_index.core.node_parser import SentenceSplitter
 
 
 @pytest.mark.parametrize("preferred_first", [False, True])
@@ -30,11 +31,9 @@ def test_pdf_fallback_loads_only_the_requested_file(tmp_path, monkeypatch, prefe
 
     monkeypatch.setattr(cli, "extract_pdf_text_with_pymupdf", preferred_parser)
     monkeypatch.setattr(cli, "extract_pdf_text_with_pdfplumber", lambda path: None)
-    splitter = cli.SentenceSplitter
     monkeypatch.setattr(
-        cli,
-        "SentenceSplitter",
-        lambda *args, **kwargs: splitter(*args, **kwargs, tokenizer=str.split),
+        "llama_index.core.node_parser.SentenceSplitter",
+        lambda *args, **kwargs: SentenceSplitter(*args, **kwargs, tokenizer=str.split),
     )
     monkeypatch.chdir(tmp_path)
     chunks = cli.LeannCLI().load_documents(str(documents), custom_file_types=".pdf")
@@ -54,13 +53,11 @@ def test_pdf_chunks_carry_the_same_metadata_as_other_files(tmp_path, monkeypatch
         pdf.new_page().insert_text((72, 72), "Report about a blue window.")
         pdf.save(documents / "report.pdf")
 
-    splitter = cli.SentenceSplitter
-    for module in (cli, chunking_utils):
-        monkeypatch.setattr(
-            module,
-            "SentenceSplitter",
-            lambda *args, **kwargs: splitter(*args, **kwargs, tokenizer=str.split),
-        )
+    def splitter(*args, **kwargs):
+        return SentenceSplitter(*args, **kwargs, tokenizer=str.split)
+
+    monkeypatch.setattr("llama_index.core.node_parser.SentenceSplitter", splitter)
+    monkeypatch.setattr(chunking_utils, "SentenceSplitter", splitter)
     monkeypatch.chdir(tmp_path)
     args = cast(Any, SimpleNamespace(use_ast_chunking=use_ast_chunking))
     chunks = cli.LeannCLI().load_documents(str(documents), args=args)

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from leann import cli
+from llama_index.core import SimpleDirectoryReader
 
 
 def _make_failing_reader(real_reader, failing_names: dict[str, Exception], calls: list[dict]):
@@ -61,9 +62,8 @@ def test_failing_explicit_file_does_not_drop_siblings(tmp_path, monkeypatch, cap
 
     calls: list[dict] = []
     monkeypatch.setattr(
-        cli,
-        "SimpleDirectoryReader",
-        _make_failing_reader(cli.SimpleDirectoryReader, {"broken.docx": error}, calls),
+        "llama_index.core.SimpleDirectoryReader",
+        _make_failing_reader(SimpleDirectoryReader, {"broken.docx": error}, calls),
     )
 
     chunks = cli.LeannCLI().load_documents([str(good_before), str(bad), str(good_after)])
@@ -74,7 +74,8 @@ def test_failing_explicit_file_does_not_drop_siblings(tmp_path, monkeypatch, cap
         ("after.txt", "Second valid sibling."),
     ]
     assert [c["input_files"] for c in calls] == [[str(good_before)], [str(bad)], [str(good_after)]]
-    assert all(c["file_extractor"] is cli.TEXT_FILE_EXTRACTOR for c in calls)
+    default_extractor = cli._build_text_file_extractor()
+    assert all(c["file_extractor"].keys() == default_extractor.keys() for c in calls)
     assert all(c["filename_as_id"] is True for c in calls)
     assert f"Could not load file {bad}: {error}" in out
     assert "Loaded 2 documents" in out
@@ -92,9 +93,8 @@ def test_all_explicit_files_failing_returns_empty(tmp_path, monkeypatch, capsys)
     }
     calls: list[dict] = []
     monkeypatch.setattr(
-        cli,
-        "SimpleDirectoryReader",
-        _make_failing_reader(cli.SimpleDirectoryReader, errors, calls),
+        "llama_index.core.SimpleDirectoryReader",
+        _make_failing_reader(SimpleDirectoryReader, errors, calls),
     )
 
     chunks = cli.LeannCLI().load_documents([str(first), str(second)])
@@ -120,10 +120,9 @@ def test_explicit_file_failure_preserves_custom_text_extractor_and_source(
 
     calls: list[dict] = []
     monkeypatch.setattr(
-        cli,
-        "SimpleDirectoryReader",
+        "llama_index.core.SimpleDirectoryReader",
         _make_failing_reader(
-            cli.SimpleDirectoryReader, {"broken.docx": ImportError("docx2txt is required")}, calls
+            SimpleDirectoryReader, {"broken.docx": ImportError("docx2txt is required")}, calls
         ),
     )
 
