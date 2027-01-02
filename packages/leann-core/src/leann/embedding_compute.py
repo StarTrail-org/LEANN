@@ -1069,7 +1069,15 @@ def compute_embeddings_openai(
 
         try:
             response = client.embeddings.create(model=model_name, input=batch_texts)
-            batch_embeddings = [embedding.embedding for embedding in response.data]
+            rows = response.data
+            # Indices refer to inputs within this request. Keep response order when
+            # a compatible provider omits indices and handle count mismatches below.
+            indices = [getattr(row, "index", None) for row in rows]
+            if len(rows) == len(batch_texts) and any(isinstance(idx, int) for idx in indices):
+                if set(indices) != set(range(len(batch_texts))):
+                    raise ValueError("Expected one embedding index per input in the batch")
+                rows = sorted(rows, key=lambda row: row.index)
+            batch_embeddings = [row.embedding for row in rows]
 
             # Verify we got the expected number of embeddings
             if len(batch_embeddings) != len(batch_texts):

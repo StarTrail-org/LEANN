@@ -157,6 +157,40 @@ class TestPromptTemplatePrepending:
         assert sent_texts[1] == "Text two"
         assert isinstance(result, np.ndarray)
 
+    def test_embedding_indices_are_relative_to_each_batch(
+        self, mock_openai_module, mock_openai_client
+    ):
+        def reversed_batch(model, input):
+            rows = [Mock(index=i, embedding=[float(text)]) for i, text in enumerate(input)]
+            return Mock(data=rows[::-1])
+
+        mock_openai_client.embeddings.create.side_effect = reversed_batch
+        result = compute_embeddings_openai(
+            [str(i) for i in range(12)],
+            "text-embedding-3-small",
+            base_url="https://dashscope.example/v1",
+        )
+
+        assert mock_openai_client.embeddings.create.call_count == 2
+        np.testing.assert_array_equal(result[:, 0], np.arange(12))
+
+    def test_unindexed_embeddings_keep_response_order(self, mock_openai_module, mock_openai_client):
+        mock_openai_client.embeddings.create.return_value = Mock(
+            data=[Mock(index=None, embedding=[0.7]), Mock(index=None, embedding=[0.1])]
+        )
+        result = compute_embeddings_openai(["one", "two"], "text-embedding-3-small")
+        np.testing.assert_allclose(result[:, 0], [0.7, 0.1])
+
+    @pytest.mark.parametrize("indices", [[0, 0], [0, 2], [0, None]])
+    def test_rejects_invalid_embedding_indices(
+        self, mock_openai_module, mock_openai_client, indices
+    ):
+        mock_openai_client.embeddings.create.return_value = Mock(
+            data=[Mock(index=i, embedding=[0.1]) for i in indices]
+        )
+        with pytest.raises(ValueError, match="embedding index"):
+            compute_embeddings_openai(["one", "two"], "text-embedding-3-small")
+
     def test_prompt_template_with_multiple_batches(self, mock_openai_module, mock_openai_client):
         """Verify template is prepended in all batches when texts exceed batch size.
 
