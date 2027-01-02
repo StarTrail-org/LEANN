@@ -222,6 +222,26 @@ class TestPromptTemplatePrepending:
         assert batch_sizes == [100, 100, 50]
         assert result.shape[0] == 250
 
+    @pytest.mark.parametrize("returned", [0, 9])
+    def test_short_batch_stops_before_later_vectors_can_shift(
+        self, mock_openai_module, mock_openai_client, returned
+    ):
+        # DashScope splits eleven texts into requests of ten and one. The
+        # second response must never fill a missing row in the first batch.
+        create = mock_openai_client.embeddings.create
+        create.side_effect = [
+            Mock(data=[Mock(embedding=[float(i)]) for i in range(returned)]),
+            Mock(data=[Mock(embedding=[10.0])]),
+        ]
+
+        with pytest.raises(RuntimeError, match=f"Expected 10 embeddings but got {returned}"):
+            compute_embeddings_openai(
+                texts=[f"Doc {i}" for i in range(11)],
+                model_name="text-embedding-v4",
+                base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+            )
+        create.assert_called_once()
+
     def test_dashscope_openai_compat_caps_batch_size_to_10(
         self, mock_openai_module, mock_openai_client
     ):
