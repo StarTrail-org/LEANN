@@ -131,3 +131,24 @@ def test_emlx_reader_keeps_cjk_when_gb2312_body_contains_gbk_bytes(tmp_path):
 
     assert len(docs) == 1
     assert "参加会议" in docs[0].text
+
+
+def test_emlx_reader_respects_include_html_for_single_part_mail(tmp_path):
+    html = "<p>Résumé for next week</p>"
+    message = (
+        b"Content-Type: text/html; charset=iso-8859-1\n"
+        b"Content-Transfer-Encoding: base64\n"
+        b"\n" + base64.b64encode(html.encode("iso-8859-1")) + b"\n"
+    )
+    _write_emlx(tmp_path / "newsletter.emlx", b"Subject: Weekly news\n" + message)
+    _write_emlx(tmp_path / "untitled.emlx", message)
+
+    docs = EmlxReader().load_data(str(tmp_path))
+
+    assert len(docs) == 1
+    assert "[Subject]: Weekly news" in docs[0].text
+    assert html not in docs[0].text
+
+    with_html = EmlxReader(include_html=True).load_data(str(tmp_path))
+    assert len(with_html) == 2
+    assert all(html in doc.text for doc in with_html)

@@ -1109,8 +1109,8 @@ Examples:
         return parser
 
     def register_project_dir(self):
-        """Register current project directory in global registry"""
-        register_project_directory()
+        """Register the project directory that holds self.indexes_dir in global registry"""
+        register_project_directory(self.indexes_dir.parent.parent)
 
     def _build_gitignore_parser(self, docs_dir: str, announce: bool = True):
         """Build a matcher that applies every .gitignore under docs_dir the way git does."""
@@ -1138,7 +1138,9 @@ Examples:
 
         def matches(file_path) -> bool:
             path = Path(file_path)
-            if use_essential_patterns and any(part in essential_patterns for part in path.parts):
+            # Only names below the root count: --docs can itself point inside node_modules.
+            parts = path.relative_to(root).parts if path.is_relative_to(root) else path.parts
+            if use_essential_patterns and any(part in essential_patterns for part in parts):
                 return True
             ignored, rules = scope(path.parent)
             return ignored or handle_negation(path.as_posix(), rules)
@@ -3332,6 +3334,11 @@ Examples:
         only re-indexes added/changed/removed files). Pass --force to do a full
         rebuild from scratch.
         """
+        resolved = self._resolve_index_for_watch(args.index_name)
+        if not resolved:
+            return
+        # The index can be in another registered project; build_index() must write there.
+        self.indexes_dir = resolved["index_dir"].parent
         build_args_list = self._reconstruct_build_args(
             args.index_name, force=getattr(args, "force", False), verbose=True
         )
@@ -3509,6 +3516,9 @@ Examples:
             )
             return
 
+        # The index can be in another registered project; build_index() must write there.
+        self.indexes_dir = index_dir.parent
+
         dry_run = getattr(args, "dry_run", False)
         once = getattr(args, "once", False)
         interval = getattr(args, "interval", 5)
@@ -3653,23 +3663,26 @@ Examples:
                 saved_fd = None
 
         try:
-            searcher = LeannSearcher(
-                index_path=index_path,
-                enable_warmup=args.enable_warmup,
-                recompute_embeddings=args.recompute_embeddings,
-                use_daemon=args.use_daemon,
-                daemon_ttl_seconds=args.daemon_ttl,
-            )
-            results = searcher.search(
-                query,
-                top_k=args.top_k,
-                complexity=args.complexity,
-                beam_width=args.beam_width,
-                prune_ratio=args.prune_ratio,
-                pruning_strategy=args.pruning_strategy,
-                provider_options=provider_options if provider_options else None,
-                metadata_filters=metadata_filters,
-            )
+            # Quiet mode points Python's stdout at a duplicate of the original fd.
+            # Redirect it too, so backend diagnostics cannot precede the JSON array.
+            with contextlib.redirect_stdout(sys.stderr) if json_mode else contextlib.nullcontext():
+                searcher = LeannSearcher(
+                    index_path=index_path,
+                    enable_warmup=args.enable_warmup,
+                    recompute_embeddings=args.recompute_embeddings,
+                    use_daemon=args.use_daemon,
+                    daemon_ttl_seconds=args.daemon_ttl,
+                )
+                results = searcher.search(
+                    query,
+                    top_k=args.top_k,
+                    complexity=args.complexity,
+                    beam_width=args.beam_width,
+                    prune_ratio=args.prune_ratio,
+                    pruning_strategy=args.pruning_strategy,
+                    provider_options=provider_options if provider_options else None,
+                    metadata_filters=metadata_filters,
+                )
         finally:
             if saved_fd is not None:
                 sys.stdout.flush()

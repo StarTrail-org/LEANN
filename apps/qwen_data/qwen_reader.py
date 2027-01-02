@@ -5,6 +5,9 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# Ordinary messages have no subtype
+CONVERSATION_SUBTYPES = (None, "mid_turn_user_message", "realtime_message")
+
 
 class QwenReader:
     """Reader for Qwen Code CLI history files."""
@@ -17,7 +20,7 @@ class QwenReader:
         Load data from Qwen Code history directory.
 
         Args:
-            history_dir: Path to .qwen-code directory
+            history_dir: Path to .qwen directory
             max_count: Max number of conversations to load
 
         Returns:
@@ -51,6 +54,8 @@ class QwenReader:
         session_files = list(history_path.glob("session-*.json"))
         # New JSONL sessions
         session_files.extend(list(history_path.glob("session-*.jsonl")))
+        # Qwen Code writes its sessions to projects/<project>/chats/<session id>.jsonl
+        session_files.extend(list(history_path.glob("projects/*/chats/*.jsonl")))
         # Checkpoints
         session_files.extend(list(history_path.glob("checkpoint-*.json")))
 
@@ -125,15 +130,32 @@ class QwenReader:
         """Parse JSONL session file."""
         messages = []
         try:
-            with open(file_path, encoding="utf-8") as f:
+            with open(file_path, encoding="utf-8", errors="replace") as f:
                 for line in f:
                     line = line.strip()
                     if not line:
                         continue
                     try:
                         data = json.loads(line)
+                        if not isinstance(data, dict):
+                            continue
+                        if isinstance(data.get("message"), dict):
+                            # Tool results, system records and prompts that Qwen Code wrote
+                            # itself (notifications, cron jobs) are not part of the conversation
+                            if (
+                                data.get("type") not in ("user", "assistant")
+                                or data.get("subtype") not in CONVERSATION_SUBTYPES
+                            ):
+                                continue
+                            text = "".join(
+                                part.get("text") or ""
+                                for part in data["message"].get("parts") or []
+                                if isinstance(part, dict) and not part.get("thought")
+                            )
+                            if text.strip():
+                                messages.append(f"{data['type'].upper()}: {text}")
                         # Skip metadata lines if they don't have content
-                        if "role" in data and "content" in data:
+                        elif "role" in data and "content" in data:
                             messages.append(f"{data['role'].upper()}: {data['content']}")
                         elif "parts" in data:  # sometimes parts is used
                             messages.append(
