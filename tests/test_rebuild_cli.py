@@ -29,6 +29,7 @@ def test_reconstruct_build_args_replays_stored_build_config(tmp_path, monkeypatc
                     "graph_degree": 32,
                     "complexity": 64,
                     "num_threads": 1,
+                    "pq_bytes": 32,
                     "is_compact": False,
                     "is_recompute": True,
                 },
@@ -88,6 +89,7 @@ def test_reconstruct_build_args_replays_stored_build_config(tmp_path, monkeypatc
     assert parsed.graph_degree == 48
     assert parsed.complexity == 96
     assert parsed.num_threads == 4
+    assert parsed.pq_bytes == 32
     assert parsed.compact is True
     assert parsed.recompute is False
     assert parsed.embedding_api_base == "https://stored.example/v1"
@@ -152,6 +154,26 @@ def test_reconstruct_build_args_falls_back_to_metadata_and_sync_config(tmp_path,
     # No recorded passage_id_scheme: the replayed build keeps the sequential default.
     assert parsed.id_scheme == "sequential"
     assert parsed.embedding_prompt_template == "passage: "
+
+
+def test_rebuild_keeps_pq_bytes_after_an_update_without_them(tmp_path, monkeypatch):
+    # The update keeps the index's codes and records its own command's options.
+    monkeypatch.chdir(tmp_path)
+    docs = [str(tmp_path / "docs")]
+    Path(docs[0]).mkdir()
+    cli = LeannCLI()
+    index_dir = tmp_path / ".leann" / "indexes" / "sample"
+    index_dir.mkdir(parents=True)
+    (index_dir / "documents.leann.meta.json").write_text(
+        json.dumps({"backend_name": "hnsw", "backend_kwargs": {"pq_bytes": 32}}), encoding="utf-8"
+    )
+    update = cli.create_parser().parse_args(["build", "sample", "--docs", *docs])
+    cli._write_sync_config_for_docs(
+        index_dir, docs, update, cli._build_config_from_args(update, docs)
+    )
+
+    replayed = cli.create_parser().parse_args(cli._reconstruct_build_args("sample", force=True))
+    assert replayed.pq_bytes == 32
 
 
 def test_reconstruct_build_args_accepts_explicit_files_only(tmp_path, monkeypatch):

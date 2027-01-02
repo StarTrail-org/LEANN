@@ -1,4 +1,4 @@
-"""`leann build --graph-degree/--complexity/--num-threads` must reach the HNSW builder too."""
+"""`leann build --graph-degree/--complexity/--num-threads/--pq-bytes` must reach the builder."""
 
 import os
 import platform
@@ -62,10 +62,11 @@ def test_build_cli_forwards_backend_options_only_when_given():
     defaults = parser.parse_args(["build", "idx", "--docs", "."])
     assert LeannCLI._backend_build_options(defaults) == {}
 
-    flags = ["--graph-degree", "8", "--complexity", "16", "--num-threads", "4"]
+    flags = ["--graph-degree", "8", "--complexity", "16", "--num-threads", "4", "--pq-bytes", "32"]
     explicit = parser.parse_args(["build", "idx", "--docs", ".", *flags])
     assert LeannCLI._backend_build_options(explicit) == {
         "graph_degree": 8,
         "complexity": 16,
         "num_threads": 4,
+        "pq_bytes": 32,
     }

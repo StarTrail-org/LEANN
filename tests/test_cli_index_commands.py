@@ -203,11 +203,12 @@ def test_unrelated_list_dispatch(cli, monkeypatch):
     "backend_files",
     [
         (".index", ".ids.txt"),
+        (".index", ".ids.txt", "_pq_pivots.bin", "_pq_compressed.bin", "_pq_max_norm.bin"),
         (".index", ".ids.txt", ".ivf_id_map.json"),
         (".flashlib.npy", ".flashlib_id_map.json", ".ids.txt"),
         (".flashlib_ivf.pt", ".flashlib_ivf_id_map.json", ".ids.txt"),
     ],
-    ids=["hnsw", "ivf", "flashlib", "flashlib-ivf"],
+    ids=["hnsw", "hnsw-pq", "ivf", "flashlib", "flashlib-ivf"],
 )
 def test_remove_app_index_deletes_exactly_its_files(cli, backend_files, tmp_path):
     # The app index docs.leann next to two indexes whose names start with "docs" and a user file.
