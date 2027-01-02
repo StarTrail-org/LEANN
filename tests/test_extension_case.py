@@ -44,3 +44,13 @@ def test_uppercase_pdf_extension_is_read(tmp_path):
 
     assert _load(tmp_path) == ["REPORT.PDF", "lower.pdf"]
     assert _load(tmp_path, "PDF") == ["REPORT.PDF", "lower.pdf"]
+
+
+def test_uppercase_code_extension_is_chunked_as_code(tmp_path):
+    _write(tmp_path, "lower.py", "UPPER.PY")
+
+    chunks = LeannCLI().load_documents([str(tmp_path)])
+    texts = {Path(chunk["metadata"]["source"]).name: chunk["text"] for chunk in chunks}
+
+    assert texts["lower.py"].startswith("1|")
+    assert texts["UPPER.PY"].startswith("1|")
