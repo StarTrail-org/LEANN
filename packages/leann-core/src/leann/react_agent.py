@@ -18,7 +18,7 @@ from typing import Any
 
 from .api import LeannSearcher, SearchResult
 from .chat import ChatError, LLMInterface, get_llm
-from .web_search import WebSearcher
+from .web_search import WebSearcher, resolve_web_search_provider
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +41,7 @@ class ReActAgent:
 
     Supports three tools:
     - leann_search: search the local knowledge base
-    - web_search: search the public internet via Serper API (when configured)
+    - web_search: search the public internet via Serper or Keenable API (when configured)
     - visit_page: fetch full page content via Jina Reader (when configured)
 
     The agent dynamically adapts its prompt and behavior based on which
@@ -56,6 +56,8 @@ class ReActAgent:
         max_iterations: int = 5,
         serper_api_key: str | None = None,
         jina_api_key: str | None = None,
+        web_search_provider: str | None = None,
+        keenable_api_key: str | None = None,
     ):
         self.searcher = searcher
         if llm is None:
@@ -64,7 +66,13 @@ class ReActAgent:
             self.llm = llm
         self.max_iterations = max_iterations
         self.search_history: list[dict[str, Any]] = []
-        self.web_searcher = WebSearcher(api_key=serper_api_key, jina_api_key=jina_api_key)
+        provider = resolve_web_search_provider(web_search_provider)
+        web_api_key = keenable_api_key if provider == "keenable" else serper_api_key
+        self.web_searcher = WebSearcher(
+            api_key=web_api_key,
+            jina_api_key=jina_api_key,
+            provider=provider,
+        )
         self.web_search_available = bool(self.web_searcher.api_key)
 
     def _format_search_results(self, results: list[SearchResult]) -> str:
@@ -255,7 +263,7 @@ class ReActAgent:
 
                 if not self.web_search_available:
                     observation = (
-                        "Web search is not available (no SERPER_API_KEY configured). "
+                        f"Web search is not available (no {self.web_searcher.api_key_env_var} configured). "
                         "Use leann_search to search the local knowledge base instead."
                     )
                     results_count = 0
@@ -338,6 +346,8 @@ def create_react_agent(
     max_iterations: int = 5,
     serper_api_key: str | None = None,
     jina_api_key: str | None = None,
+    web_search_provider: str | None = None,
+    keenable_api_key: str | None = None,
     **searcher_kwargs,
 ) -> ReActAgent:
     """Convenience function to create a ReActAgent."""
@@ -348,4 +358,6 @@ def create_react_agent(
         max_iterations=max_iterations,
         serper_api_key=serper_api_key,
         jina_api_key=jina_api_key,
+        web_search_provider=web_search_provider,
+        keenable_api_key=keenable_api_key,
     )

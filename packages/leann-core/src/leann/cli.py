@@ -979,10 +979,23 @@ Examples:
             help="API key for cloud LLM providers",
         )
         react_parser.add_argument(
+            "--web-search-provider",
+            type=str,
+            default=None,
+            choices=["serper", "keenable"],
+            help="Web search provider (default: serper, or set LEANN_WEB_SEARCH_PROVIDER env var)",
+        )
+        react_parser.add_argument(
             "--serper-api-key",
             type=str,
             default=None,
             help="Serper API key for web search (or set SERPER_API_KEY env var)",
+        )
+        react_parser.add_argument(
+            "--keenable-api-key",
+            type=str,
+            default=None,
+            help="Keenable API key for web search (or set KEENABLE_API_KEY env var)",
         )
         react_parser.add_argument(
             "--jina-api-key",
@@ -4175,6 +4188,16 @@ Examples:
             if resolved_api_key:
                 llm_config["api_key"] = resolved_api_key
 
+        from .web_search import resolve_web_search_provider
+
+        try:
+            web_search_provider = resolve_web_search_provider(
+                getattr(args, "web_search_provider", None)
+            )
+        except ValueError as e:
+            print(f"Error: {e}")
+            raise SystemExit(1) from e
+
         from .react_agent import create_react_agent
 
         agent = create_react_agent(
@@ -4183,12 +4206,15 @@ Examples:
             max_iterations=args.max_iterations,
             serper_api_key=getattr(args, "serper_api_key", None),
             jina_api_key=getattr(args, "jina_api_key", None),
+            web_search_provider=web_search_provider,
+            keenable_api_key=getattr(args, "keenable_api_key", None),
         )
 
+        provider_name = getattr(agent.web_searcher, "provider_display_name", "Serper")
         if agent.web_search_available:
-            print("🌐 Web search enabled (Serper API key detected)")
+            print(f"🌐 Web search enabled ({provider_name} API key detected)")
         else:
-            print("📚 Local search only (no Serper API key)")
+            print(f"📚 Local search only (no {provider_name} API key)")
 
         print(f"\n🔍 Question: {query}\n")
         try:
