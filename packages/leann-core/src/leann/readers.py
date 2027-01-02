@@ -156,6 +156,37 @@ class ChromeHistoryReader(BaseReader):
         return paths
 
 
+def decode_attributed_body(blob: object) -> str:
+    """Return the message text of an iMessage ``attributedBody`` value.
+
+    macOS often leaves ``message.text`` NULL and keeps the text only in this
+    column, an NSArchiver typedstream of an NSAttributedString. This is not a
+    full typedstream parser: it reads little-endian archives, taking the first
+    ``+`` (UTF-8 bytes) value after the ``NSString`` class name. Its length is
+    one byte below 128, else 0x81 and an int16 or 0x82 and an int32. The
+    placeholders for attachments (U+FFFC) and apps (U+FFFD) are removed.
+    Returns "" for anything it cannot read.
+    """
+    if not isinstance(blob, bytes) or not blob.startswith(b"\x04\x0bstreamtyped"):
+        return ""
+    head, _, tail = blob.partition(b"NSString")
+    _, _, data = tail.partition(b"\x01+")
+    if b"AttributedString" not in head or not data:
+        return ""
+    size = {0x81: 2, 0x82: 4}.get(data[0], 0)
+    if not size and data[0] > 0x7F:
+        return ""
+    length = int.from_bytes(data[1 : 1 + size], "little") if size else data[0]
+    raw = data[1 + size : 1 + size + length]
+    if len(raw) < length:
+        return ""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
+    return text.replace("\ufffc", "").replace("\ufffd", "")
+
+
 class IMessageReader(BaseReader):
     """
     iMessage data reader.
@@ -259,6 +290,10 @@ class IMessageReader(BaseReader):
             SELECT
                 m.ROWID as message_id,
                 m.text,
+                CASE
+                    WHEN COALESCE(m.text, '') = '' AND typeof(m.attributedBody) = 'blob'
+                    THEN m.attributedBody
+                END,
                 m.date,
                 m.is_from_me,
                 m.service,
@@ -270,7 +305,7 @@ class IMessageReader(BaseReader):
             LEFT JOIN chat_message_join cmj ON m.ROWID = cmj.message_id
             LEFT JOIN chat c ON cmj.chat_id = c.ROWID
             LEFT JOIN handle h ON m.handle_id = h.ROWID
-            WHERE m.text IS NOT NULL AND m.text != ''
+            WHERE (m.text IS NOT NULL AND m.text != '') OR m.attributedBody IS NOT NULL
             ORDER BY c.ROWID, m.date
             """
 
@@ -282,6 +317,7 @@ class IMessageReader(BaseReader):
                 (
                     message_id,
                     text,
+                    attributed_body,
                     date,
                     is_from_me,
                     service,
@@ -290,6 +326,10 @@ class IMessageReader(BaseReader):
                     handle_id,
                     chat_id,
                 ) = row
+
+                text = text or decode_attributed_body(attributed_body)
+                if not text:
+                    continue
 
                 message = {
                     "message_id": message_id,
